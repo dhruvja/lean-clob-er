@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>LeanCLOB — Verified Matching Engine on MagicBlock ER</title>
+  <title>LeanCLOB on MagicBlock ER</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
@@ -521,18 +521,18 @@
         <div class="status-group">
           <span class="pill cyan" id="pill-phase">IDLE</span>
           <span class="meta-inline">ER <strong id="inv-er">not delegated</strong></span>
-          <span class="meta-inline">Base <strong id="inv-owner">—</strong></span>
+          <span class="meta-inline">Base <strong id="inv-owner">-</strong></span>
         </div>
       </div>
 
       <div class="topbar-actions">
-        <select id="sel-region" title="MagicBlock ER Region">
-          <option value="asia">ER: Asia (10ms)</option>
-          <option value="eu">ER: Europe (10ms)</option>
-          <option value="us">ER: US (10ms)</option>
+        <select id="sel-region" title="MagicBlock ER region">
+          <option value="asia">Asia (10ms)</option>
+          <option value="eu">Europe (10ms)</option>
+          <option value="us">US (10ms)</option>
         </select>
-        <button class="primary" id="btn-init">1. Init &amp; Delegate</button>
-        <button class="go" id="btn-bot" disabled>2. Run Bot</button>
+        <button class="primary" id="btn-init">1. Init and delegate</button>
+        <button class="go" id="btn-bot" disabled>2. Run bot</button>
         <button class="warn" id="btn-commit" disabled>3. Commit</button>
         <button class="danger" id="btn-settle" disabled>4. Settle</button>
       </div>
@@ -553,12 +553,12 @@
 
           <div class="spread-bar">
             <div>
-              <div class="spread-label">Last Fill</div>
-              <div class="last" id="last-price">—</div>
+              <div class="spread-label">Last fill</div>
+              <div class="last" id="last-price">-</div>
             </div>
             <div style="text-align:right">
               <div class="spread-label">Spread</div>
-              <div class="spread-num" id="spread-val">—</div>
+              <div class="spread-num" id="spread-val">-</div>
             </div>
           </div>
 
@@ -568,7 +568,7 @@
         <div class="order-ticket">
           <div class="ticket-fields">
             <div class="field">
-              <label for="in-px">Limit Price</label>
+              <label for="in-px">Limit price</label>
               <input id="in-px" type="number" value="103" min="1" />
             </div>
             <div class="field">
@@ -577,8 +577,8 @@
             </div>
           </div>
           <div class="ticket-btns">
-            <button class="go" id="btn-buy" disabled>Buy Limit</button>
-            <button class="danger" id="btn-sell" disabled>Sell Limit</button>
+            <button class="go" id="btn-buy" disabled>Buy limit</button>
+            <button class="danger" id="btn-sell" disabled>Sell limit</button>
           </div>
         </div>
       </aside>
@@ -588,32 +588,32 @@
           <div id="err-box" class="err-banner" style="display:none"></div>
           <div class="kpi-strip">
             <div class="kpi">
-              <div class="kpi-label">ER Latency (p50)</div>
-              <div class="kpi-val cyan" id="m-p50">—</div>
-              <div class="kpi-sub" id="m-min">min —</div>
+              <div class="kpi-label">ER latency (p50)</div>
+              <div class="kpi-val cyan" id="m-p50">-</div>
+              <div class="kpi-sub" id="m-min">min -</div>
             </div>
             <div class="kpi">
-              <div class="kpi-label">Avg Compute</div>
-              <div class="kpi-val" id="m-cu">—</div>
-              <div class="kpi-sub">24,320 B · sBPF v3 · 0 heap</div>
+              <div class="kpi-label">Avg compute</div>
+              <div class="kpi-val" id="m-cu">-</div>
+              <div class="kpi-sub">24,320 B, sBPF v3, 0 heap</div>
             </div>
             <div class="kpi">
-              <div class="kpi-label">Matches / Txs</div>
+              <div class="kpi-label">Matches / txs</div>
               <div class="kpi-val"><span id="m-trades">0</span> <span style="font-size:13px;color:var(--text-muted)">/ <span id="m-txs">0</span></span></div>
               <div class="kpi-sub" id="m-vol">vol 0 base</div>
             </div>
             <div class="kpi">
-              <div class="kpi-label">Conservation Check</div>
-              <div class="kpi-val ok" id="inv-status" style="font-size:14px;margin-top:6px">20 PROOFS · 0 SORRY</div>
-              <div class="kpi-sub">Base <span id="inv-base">0 / 2,500</span> · Quote <span id="inv-quote">0 / 2,000,000</span></div>
+              <div class="kpi-label">Conservation check</div>
+              <div class="kpi-val ok" id="inv-status" style="font-size:14px;margin-top:6px">20 proofs, 0 sorry</div>
+              <div class="kpi-sub">Base <span id="inv-base">0 / 2,500</span>, Quote <span id="inv-quote">0 / 2,000,000</span></div>
             </div>
           </div>
         </div>
 
         <section class="tape-section">
           <div class="pane-head">
-            <span class="pane-title">Execution Tape</span>
-            <span class="pane-title"><span id="market-pda-label">No Market PDA</span> · <span id="tape-count">0 events</span></span>
+            <span class="pane-title">Execution tape</span>
+            <span class="pane-title"><span id="market-pda-label">No market PDA</span>, <span id="tape-count">0 events</span></span>
           </div>
           <div class="tape-list" id="tape-list"></div>
         </section>
@@ -621,8 +621,8 @@
         <section class="dock">
           <div class="dock-tabs">
             <div class="tab-group">
-              <button class="tab-btn active" data-tab="balances">Trader Balances</button>
-              <button class="tab-btn" data-tab="proofs">Lean 4 Proofs &amp; Probes (20)</button>
+              <button class="tab-btn active" data-tab="balances">Trader balances</button>
+              <button class="tab-btn" data-tab="proofs">Lean 4 proofs and probes (20)</button>
             </div>
             <span class="pane-title" id="pill-prog">GF5cfo...Znya</span>
           </div>
@@ -633,16 +633,16 @@
                 <thead>
                   <tr>
                     <th>Trader</th>
-                    <th class="num">Base Free</th>
-                    <th class="num">Base Locked</th>
-                    <th class="num">Quote Free</th>
-                    <th class="num">Quote Locked</th>
+                    <th class="num">Base free</th>
+                    <th class="num">Base locked</th>
+                    <th class="num">Quote free</th>
+                    <th class="num">Quote locked</th>
                   </tr>
                 </thead>
                 <tbody id="traders-body">
                   <tr>
                     <td colspan="5" style="color:var(--text-muted);padding:16px 8px">
-                      Click <strong>1. Init &amp; Delegate</strong> to deploy a live Market PDA on Devnet and delegate it to MagicBlock ER.
+                      Click <strong>1. Init and delegate</strong> to create a market PDA on Devnet and delegate it to MagicBlock ER.
                     </td>
                   </tr>
                 </tbody>
@@ -653,28 +653,28 @@
               <div class="proofs-layout">
                 <div class="proof-list">
                   <div class="proof-chip">
-                    <div class="name">7 Nat Accounting Theorems</div>
-                    <div class="desc">Exact supply conservation, price improvement refund, collateral solvency &amp; cancel roundtrip.</div>
+                    <div class="name">7 Nat accounting theorems</div>
+                    <div class="desc">Supply conservation, price improvement refund, collateral solvency, and cancel roundtrip.</div>
                   </div>
                   <div class="proof-chip">
-                    <div class="name">4 On-Chain Comparator Theorems</div>
-                    <div class="desc">Crossing predicates &amp; strict FIFO price-time order on (price, orderId).</div>
+                    <div class="name">4 on-chain comparator theorems</div>
+                    <div class="desc">Crossing predicates and strict FIFO price-time order on (price, orderId).</div>
                   </div>
                   <div class="proof-chip">
-                    <div class="name">8 Order &amp; Cancel Guard Theorems</div>
-                    <div class="desc">Pre-write rejection for bad owner, dup stub, non-signer, zero price/qty &amp; u64 overflow.</div>
+                    <div class="name">8 order and cancel guard theorems</div>
+                    <div class="desc">Pre-write rejection for wrong owner, duplicate stub, non-signer, zero price or qty, and u64 overflow.</div>
                   </div>
                   <div class="proof-chip">
-                    <div class="name">1 Authority Commit Guard</div>
-                    <div class="desc">Non-authority ER signers rejected before CPI · strictly [propext, Classical.choice, Quot.sound].</div>
+                    <div class="name">1 authority commit guard</div>
+                    <div class="desc">Non-authority ER signers fail before CPI. Axioms: [propext, Classical.choice, Quot.sound].</div>
                   </div>
                 </div>
 
                 <div class="probes-box">
-                  <span class="pane-title">Live Adversarial Probes</span>
-                  <button class="danger" id="p-ovf" disabled>Try u64 Overflow</button>
-                  <button class="danger" id="p-zero" disabled>Try Price = 0</button>
-                  <button class="danger" id="p-auth" disabled>Try Non-Auth Commit</button>
+                  <span class="pane-title">Live adversarial probes</span>
+                  <button class="danger" id="p-ovf" disabled>Try u64 overflow</button>
+                  <button class="danger" id="p-zero" disabled>Try price = 0</button>
+                  <button class="danger" id="p-auth" disabled>Try non-auth commit</button>
                 </div>
               </div>
             </div>

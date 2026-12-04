@@ -459,7 +459,7 @@ async function initAndDelegate() {
     pushTape({
       layer: "ER",
       action: "ER_READY",
-      detail: `Router resolved ${resolvedFqdn} — persistent WS active, Base=DelegationProgram, ER=LeanCLOB`,
+      detail: `Router resolved ${resolvedFqdn}. Persistent WS open, Base=DelegationProgram, ER=LeanCLOB.`,
       ms: 0,
     });
     render();
@@ -835,13 +835,13 @@ function render() {
   setElText("pill-prog", state.programId.slice(0, 6) + "..." + state.programId.slice(-4));
   setElText(
     "market-pda-label",
-    state.marketPda ? `Market ${state.marketPda.slice(0, 8)}...${state.marketPda.slice(-6)}` : "No Market PDA",
+    state.marketPda ? `Market ${state.marketPda.slice(0, 8)}...${state.marketPda.slice(-6)}` : "No market PDA",
   );
   setElText("inv-base", `${fmtNum(state.currentBase)} / ${fmtNum(state.initialBase)}`);
   setElText("inv-quote", `${fmtNum(state.currentQuote)} / ${fmtNum(state.initialQuote)}`);
   setElText(
     "inv-status",
-    state.market ? (state.conservationOk ? "0 DRIFT · SUM OK" : "VIOLATION") : "20 PROOFS · 0 SORRY",
+    state.market ? (state.conservationOk ? "0 drift, sum OK" : "VIOLATION") : "20 proofs, 0 sorry",
   );
   setElText(
     "inv-er",
@@ -853,7 +853,7 @@ function render() {
       ? state.baseOwner.startsWith("DELeGG")
         ? "DelegationProgram"
         : "LeanCLOB"
-      : "—",
+      : "-",
   );
 
   const errBox = document.getElementById("err-box");
@@ -865,7 +865,7 @@ function render() {
   setDisabled("sel-region", busy || live);
   setDisabled("btn-init", busy || live);
   setDisabled("btn-bot", !live);
-  setElText("btn-bot", state.botRunning ? "2. Stop Bot" : "2. Run Bot");
+  setElText("btn-bot", state.botRunning ? "2. Stop bot" : "2. Run bot");
   setDisabled("btn-commit", !live);
   setDisabled("btn-settle", !live);
   setDisabled("btn-buy", !live);
@@ -874,9 +874,9 @@ function render() {
   setDisabled("p-zero", !live);
   setDisabled("p-auth", !live);
 
-  setElText("m-p50", state.stats.txCount ? `${state.stats.p50Ms} ms` : "—");
-  setElText("m-min", state.stats.txCount ? `min ${state.stats.minMs} ms` : "min —");
-  setElText("m-cu", state.stats.avgCu ? `${state.stats.avgCu} CU` : "—");
+  setElText("m-p50", state.stats.txCount ? `${state.stats.p50Ms} ms` : "-");
+  setElText("m-min", state.stats.txCount ? `min ${state.stats.minMs} ms` : "min -");
+  setElText("m-cu", state.stats.avgCu ? `${state.stats.avgCu} CU` : "-");
   setElText("m-txs", String(state.stats.txCount));
 
   if (state.market) {
@@ -884,7 +884,7 @@ function render() {
     setElText("book-seq", `SEQ ${m.seq}`);
     setElText("m-trades", m.totalTrades.toString());
     setElText("m-vol", `vol ${fmtNum(m.totalBaseVol)} base`);
-    setElText("last-price", m.lastPrice !== 0n ? `$${m.lastPrice} (${m.lastQty})` : "—");
+    setElText("last-price", m.lastPrice !== 0n ? `$${m.lastPrice} (${m.lastQty})` : "-");
 
     const asks = m.orders
       .filter((o) => o.side === SIDE_ASK)
@@ -897,7 +897,7 @@ function render() {
     const bestBid = bids[0]?.price;
     setElText(
       "spread-val",
-      bestAsk !== undefined && bestBid !== undefined ? `$${(bestAsk - bestBid).toString()}` : "—",
+      bestAsk !== undefined && bestBid !== undefined ? `$${(bestAsk - bestBid).toString()}` : "-",
     );
 
     const maxQty = Math.max(
@@ -952,10 +952,10 @@ function render() {
       detail.style.overflow = "hidden";
       detail.style.textOverflow = "ellipsis";
       detail.style.whiteSpace = "nowrap";
-      const ms = el("span", undefined, e.ms ? `${e.ms} ms` : "—");
+      const ms = el("span", undefined, e.ms ? `${e.ms} ms` : "-");
       ms.style.textAlign = "right";
       ms.style.color = "var(--cyan)";
-      const cu = el("span", undefined, e.cu ? `${e.cu} CU` : "—");
+      const cu = el("span", undefined, e.cu ? `${e.cu} CU` : "-");
       cu.style.textAlign = "right";
       cu.style.color = "var(--text-secondary)";
 
@@ -969,7 +969,7 @@ function render() {
         a.textContent = `${e.sig.slice(0, 12)}...`;
         sigNode = a;
       } else {
-        sigNode = el("span", "sig-link", "—");
+        sigNode = el("span", "sig-link", "-");
       }
 
       row.append(ts, badge, action, detail, ms, cu, sigNode);
@@ -979,9 +979,9 @@ function render() {
 }
 
 const REGION_LABELS: Record<RegionKey, string> = {
-  asia: "ER: Asia (10ms)",
-  eu: "ER: Europe (10ms)",
-  us: "ER: US (10ms)",
+  asia: "Asia (10ms)",
+  eu: "Europe (10ms)",
+  us: "US (10ms)",
 };
 
 async function probeRegionRtt(region: RegionKey): Promise<{ region: RegionKey; rttMs: number } | null> {
@@ -1019,7 +1019,7 @@ async function autoSelectClosestRegion() {
   if (sel) {
     for (const r of results) {
       const opt = Array.from(sel.options).find((o) => o.value === r.region);
-      if (opt) opt.textContent = `${REGION_LABELS[r.region]} · ${Math.round(r.rttMs)}ms RTT`;
+      if (opt) opt.textContent = `${REGION_LABELS[r.region]}, ${Math.round(r.rttMs)}ms RTT`;
     }
   }
   if (!userPickedRegion && state.phase === "IDLE" && results.length > 0) {

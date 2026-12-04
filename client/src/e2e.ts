@@ -121,7 +121,7 @@ async function main() {
   const [market, bump] = deriveMarketPda(authority.publicKey);
   const baseConn = new Connection(BASE_RPC_URL, "confirmed");
 
-  console.log("=== LeanCLOB on MagicBlock ER — Hardened Devnet E2E ===");
+  console.log("=== LeanCLOB on MagicBlock ER: hardened Devnet E2E ===");
   console.log("Program ID :", PROGRAM_ID.toBase58());
   console.log("Authority  :", authority.publicKey.toBase58());
   console.log("Market PDA :", market.toBase58(), `(bump ${bump})`);
