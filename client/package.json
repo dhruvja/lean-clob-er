@@ -1,0 +1,21 @@
+{
+  "name": "client",
+  "module": "index.ts",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "e2e": "bun run src/e2e.ts",
+    "demo": "bun run src/demo-server.ts",
+    "typecheck": "bunx tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/bun": "latest"
+  },
+  "peerDependencies": {
+    "typescript": "^7"
+  },
+  "dependencies": {
+    "@magicblock-labs/ephemeral-rollups-sdk": "^0.20.0",
+    "@solana/web3.js": "^1.98.4"
+  }
+}

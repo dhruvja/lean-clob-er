@@ -1,0 +1,17 @@
+# Keypairs & secrets
+program-keypair.json
+*-keypair.json
+**/*-keypair.json
+*.keypair.json
+*.json.bak
+
+# Lean / Lake artifacts
+program/.lake/
+program/build/
+lean-svm/.lake/
+lean-svm/build/
+
+# Node / Bun
+client/node_modules/
+client/bun.lockb
+.DS_Store

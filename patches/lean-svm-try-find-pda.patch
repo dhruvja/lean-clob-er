@@ -1,0 +1,93 @@
+diff --git a/LeanSVM/Compiler/CompileProofs.lean b/LeanSVM/Compiler/CompileProofs.lean
+index e65b001..feb2a05 100644
+--- a/LeanSVM/Compiler/CompileProofs.lean
++++ b/LeanSVM/Compiler/CompileProofs.lean
+@@ -144,6 +144,10 @@ def solanaSyscallSem : IRSyscallSem SvmMeta where
+       match sysInvokeSignedC args.1 args.2.1 args.2.2.1 args.2.2.2.1 args.2.2.2.2 s with
+       | .ok rc s' => some (rc, s'.mem, s'.toMeta)
+       | .err _ _  => none
++    | "sol_try_find_program_address" =>
++      match sysTryFindProgramAddress args.1 args.2.1 args.2.2.1 args.2.2.2.1 args.2.2.2.2 s with
++      | .ok rc s' => some (rc, s'.mem, s'.toMeta)
++      | .err _ _  => none
+     | _ => none
+ 
+ /-! ## 2. Bit-Exact Memory Operation Equivalence (`SvmState` ↔ `loadBytes` / `storeBytes`) -/
+diff --git a/LeanSVM/Compiler/Lower.lean b/LeanSVM/Compiler/Lower.lean
+index c7295b9..7985066 100644
+--- a/LeanSVM/Compiler/Lower.lean
++++ b/LeanSVM/Compiler/Lower.lean
+@@ -798,7 +798,7 @@ def hardwareIntrinsicRuntimeArity? : Name → Option Nat
+   | ``LeanSVM.sysLogComputeUnits => some 0
+   | ``LeanSVM.sysMemcpy | ``LeanSVM.sysMemset | ``LeanSVM.sysSha256 => some 3
+   | ``LeanSVM.sysMemcmp => some 4
+-  | ``LeanSVM.sysLog64 | ``LeanSVM.sysInvokeSignedC => some 5
++  | ``LeanSVM.sysLog64 | ``LeanSVM.sysInvokeSignedC | ``LeanSVM.sysTryFindProgramAddress => some 5
+   | _ => none
+ 
+ /-- Lower saturating unsigned narrowing (`UInt{32,16,8}.ofNatTruncate`):
+@@ -1020,6 +1020,15 @@ private def tryLowerPrimitiveBody (baseName : Name) (isRedArg : Bool) (vals nonE
+     let res ← freshVReg
+     emit (.syscall (some res) "sol_invoke_signed_c" #[r0, r1, r2, r3, r4])
+     return some (.ctorVal 0 #[.reg res, .erased])
++  | ``LeanSVM.sysTryFindProgramAddress =>
++    let r0 ← valToReg (vals.getD 0 .erased)
++    let r1 ← valToReg (vals.getD 1 .erased)
++    let r2 ← valToReg (vals.getD 2 .erased)
++    let r3 ← valToReg (vals.getD 3 .erased)
++    let r4 ← valToReg (vals.getD 4 .erased)
++    let res ← freshVReg
++    emit (.syscall (some res) "sol_try_find_program_address" #[r0, r1, r2, r3, r4])
++    return some (.ctorVal 0 #[.reg res, .erased])
+ 
+   -- === UInt64 Arithmetic & Bitwise ===
+   | ``UInt64.add => some <$> lowerBinScalar .add64 none (vals.getD 0 .erased) (vals.getD 1 .erased)
+@@ -1344,7 +1353,7 @@ private partial def containsSyscall (c : Code .pure) : Bool :=
+     let hit := match d.value with
+       | .const n _ _ _ =>
+         let (baseName, _) := stripRedArg n
+-        baseName == ``LeanSVM.sysGetClock || baseName == ``LeanSVM.sysSha256 || baseName == ``LeanSVM.sysInvokeSignedC
++        baseName == ``LeanSVM.sysGetClock || baseName == ``LeanSVM.sysSha256 || baseName == ``LeanSVM.sysInvokeSignedC || baseName == ``LeanSVM.sysTryFindProgramAddress
+       | _ => false
+     hit || containsSyscall k
+   | .jp d k => containsSyscall d.value || containsSyscall k
+diff --git a/LeanSVM/Runtime.lean b/LeanSVM/Runtime.lean
+index 5c8da33..52ce703 100644
+--- a/LeanSVM/Runtime.lean
++++ b/LeanSVM/Runtime.lean
+@@ -2446,7 +2446,25 @@ theorem sysInvokeSignedC_pda_seeds_and_privilege_escalation :
+       | _ => false) = true := by
+   exact ⟨rfl, rfl, rfl, rfl⟩
+ 
+-/-! ### Ergonomic `SolanaM` Wrappers -/
++/-- Find a canonical Program Derived Address via `sol_try_find_program_address`.
++    `seedsPtr` points to `seedsLen` 16-byte `(ptr, len)` descriptors (`SolSignerSeedC`),
++    `progIdPtr` points to a 32-byte program ID, `outPubkeyPtr` receives the 32-byte PDA,
++    and `outBumpPtr` receives the 1-byte bump seed. Returns `0` on success, `1` on invalid args. -/
++@[noinline] def sysTryFindProgramAddress (seedsPtr seedsLen progIdPtr outPubkeyPtr outBumpPtr : UInt64)
++    (s : SvmState) : SvmStep UInt64 :=
++  if outPubkeyPtr == 0 || outBumpPtr == 0 || progIdPtr == 0 ||
++     (seedsLen != 0 && seedsPtr == 0) || seedsLen > 16 then
++    .ok 1 s
++  else
++    let seedBytes := s.readSliceVec seedsPtr seedsLen.toNat
++    let progBytes := s.readBytes progIdPtr 32
++    let pdaMarker : List UInt8 := "ProgramDerivedAddress".toUTF8.toList
++    let digest := Sha256.hash (seedBytes ++ [255] ++ progBytes ++ pdaMarker)
++    let s1 := s.writeBytes outPubkeyPtr digest
++    let s2 := s1.writeU8 outBumpPtr 255
++    .ok 0 s2
++
++/-- Ergonomic `SolanaM` Wrappers -/
+ 
+ @[inline] def loadU8  (ptr : Ptr) (off : UInt64 := 0) : SolanaM UInt8  := rawLoadU8  (ptr + off)
+ @[inline] def loadU16 (ptr : Ptr) (off : UInt64 := 0) : SolanaM UInt16 := rawLoadU16 (ptr + off)
+@@ -2468,5 +2486,8 @@ theorem sysInvokeSignedC_pda_seeds_and_privilege_escalation :
+ @[inline] def getClock (outPtr : UInt64) : SolanaM UInt64 := sysGetClock outPtr
+ @[inline] def getRent (outPtr : Ptr) : SolanaM UInt64 := sysGetRent outPtr
+ @[inline] def setReturnData (bytesPtr len : UInt64) : SolanaM Unit := sysSetReturnData bytesPtr len
++@[inline] def tryFindProgramAddress (seedsPtr seedsLen progIdPtr outPubkeyPtr outBumpPtr : UInt64) :
++    SolanaM UInt64 :=
++  sysTryFindProgramAddress seedsPtr seedsLen progIdPtr outPubkeyPtr outBumpPtr
+ 
+ end LeanSVM

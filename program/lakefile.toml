@@ -1,0 +1,15 @@
+name = "lean-clob"
+version = "0.1.0"
+defaultTargets = ["LeanCLOB", "build-clob"]
+
+[[require]]
+name = "lean-svm"
+path = "../lean-svm"
+
+[[lean_lib]]
+name = "LeanCLOB"
+
+[[lean_exe]]
+name = "build-clob"
+root = "Main"
+supportInterpreter = true
