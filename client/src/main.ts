@@ -83,7 +83,6 @@ let eventCounter = 0;
 let botStep = 0;
 let midPrice = 100;
 let latencies: number[] = [];
-let cus: number[] = [];
 
 const B58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 function encodeBase58(bytes: ArrayLike<number>): string {
@@ -140,30 +139,6 @@ function pushTape(ev: Omit<TapeEvent, "id" | "ts">): number {
   return id;
 }
 
-function recordCuAsync(sig: string, tapeId: number, epoch: number) {
-  const conn = erConn;
-  if (!conn) return;
-  conn
-    .getTransaction(sig, { commitment: "confirmed", maxSupportedTransactionVersion: 0 })
-    .then((details) => {
-      if (epoch !== sessionEpoch) return;
-      const cu = details?.meta?.computeUnitsConsumed;
-      if (cu === undefined) return;
-      cus.push(cu);
-      if (cus.length > 100) cus.shift();
-      state.stats = {
-        ...state.stats,
-        avgCu: Math.round(cus.reduce((a, b) => a + b, 0) / cus.length),
-      };
-      const row = state.tape.find((e) => e.id === tapeId);
-      if (row) row.cu = cu;
-      render();
-    })
-    .catch(() => {
-      // optional CU telemetry
-    });
-}
-
 function cleanupErSession() {
   if (erBlockhashTimer) {
     clearInterval(erBlockhashTimer);
@@ -176,13 +151,9 @@ function cleanupErSession() {
   }
 }
 
-function updateStats(ms: number, cu?: number) {
+function updateStats(ms: number) {
   latencies.push(ms);
   if (latencies.length > 100) latencies.shift();
-  if (cu !== undefined) {
-    cus.push(cu);
-    if (cus.length > 100) cus.shift();
-  }
   const sorted = [...latencies].sort((a, b) => a - b);
   const minVal = sorted[0] ?? 0;
   const p50Val = sorted[Math.floor(sorted.length / 2)] ?? 0;
@@ -190,7 +161,7 @@ function updateStats(ms: number, cu?: number) {
     txCount: state.stats.txCount + 1,
     minMs: Number(minVal.toFixed(1)),
     p50Ms: Number(p50Val.toFixed(1)),
-    avgCu: cus.length ? Math.round(cus.reduce((a, b) => a + b, 0) / cus.length) : 0,
+    avgCu: 0,
   };
 }
 
@@ -355,7 +326,6 @@ async function initAndDelegate() {
   state.tape = [];
   state.stats = { txCount: 0, p50Ms: 0, minMs: 0, avgCu: 0 };
   latencies = [];
-  cus = [];
   midPrice = 100;
   botStep = 0;
   render();
@@ -476,11 +446,18 @@ async function initAndDelegate() {
 async function seedInitialBook(epoch: number) {
   if (!erConn || !marketPda || !makerA || !makerB) return;
   const pda = marketPda;
+  // 5 ask levels + 5 bid levels (5 orders per maker, under MAX_ORDERS_PER_TRADER = 6) sent in parallel
   const seedOrders: Array<[Keypair, string, number, bigint, bigint]> = [
-    [makerA, "Maker A", SIDE_ASK, 102n, 40n],
-    [makerB, "Maker B", SIDE_ASK, 104n, 60n],
-    [makerA, "Maker A", SIDE_BID, 99n, 45n],
-    [makerB, "Maker B", SIDE_BID, 97n, 55n],
+    [makerA, "Maker A", SIDE_ASK, 101n, 35n],
+    [makerB, "Maker B", SIDE_ASK, 102n, 50n],
+    [makerA, "Maker A", SIDE_ASK, 103n, 60n],
+    [makerB, "Maker B", SIDE_ASK, 104n, 75n],
+    [makerA, "Maker A", SIDE_ASK, 105n, 90n],
+    [makerA, "Maker A", SIDE_BID, 99n, 40n],
+    [makerB, "Maker B", SIDE_BID, 98n, 55n],
+    [makerA, "Maker A", SIDE_BID, 97n, 65n],
+    [makerB, "Maker B", SIDE_BID, 96n, 80n],
+    [makerB, "Maker B", SIDE_BID, 95n, 95n],
   ];
   await Promise.all(
     seedOrders.map(async ([kp, label, side, price, qty]) => {
@@ -490,20 +467,18 @@ async function seedInitialBook(epoch: number) {
       );
       if (epoch !== sessionEpoch) return;
       updateStats(res.ms);
-      const tapeId = pushTape({
+      pushTape({
         layer: "ER",
         action: side === SIDE_BID ? "BID" : "ASK",
-        detail: `${label} ${side === SIDE_BID ? "BUY" : "SELL"} ${qty} @ ${price}`,
+        detail: `${label} ${side === SIDE_BID ? "buy" : "sell"} ${qty} @ ${price}`,
         ms: Number(res.ms.toFixed(1)),
         sig: res.sig,
       });
-      recordCuAsync(res.sig, tapeId, epoch);
     }),
   );
 }
 
 async function runBotTick(epoch: number) {
-  const sEpoch = sessionEpoch;
   if (epoch !== botEpoch || !state.botRunning || state.phase !== "ER_LIVE" || !erConn || !marketPda || !makerA || !makerB || !taker) {
     return;
   }
@@ -512,11 +487,11 @@ async function runBotTick(epoch: number) {
     const step = botStep++;
     const makerAOrders = m.orders.filter((o) => o.traderIdx === 0);
     const makerBOrders = m.orders.filter((o) => o.traderIdx === 1);
-    const needCancel = m.orders.length >= 10 || makerAOrders.length >= 5 || makerBOrders.length >= 5;
+    const needCancel = m.orders.length >= 13 || makerAOrders.length >= 6 || makerBOrders.length >= 6;
 
     if (needCancel && m.orders.length > 0) {
       const pool =
-        makerAOrders.length >= 5 ? makerAOrders : makerBOrders.length >= 5 ? makerBOrders : m.orders;
+        makerAOrders.length >= 6 ? makerAOrders : makerBOrders.length >= 6 ? makerBOrders : m.orders;
       const oldest = pool.reduce((a, b) => (a.orderId < b.orderId ? a : b));
       const kp = oldest.traderIdx === 0 ? makerA : oldest.traderIdx === 1 ? makerB : taker;
       const res = await sendErTx(
@@ -524,14 +499,13 @@ async function runBotTick(epoch: number) {
         [kp],
       );
       updateStats(res.ms);
-      const tapeId = pushTape({
+      pushTape({
         layer: "ER",
         action: "CANCEL",
-        detail: `${TRADER_LABELS[oldest.traderIdx] ?? "Trader"} cancelled #${oldest.orderId} (${oldest.remaining}@${oldest.price})`,
+        detail: `${TRADER_LABELS[oldest.traderIdx] ?? "Trader"} cancelled ${oldest.remaining} @ ${oldest.price}`,
         ms: Number(res.ms.toFixed(1)),
         sig: res.sig,
       });
-      recordCuAsync(res.sig, tapeId, sEpoch);
     } else if (step % 3 === 2) {
       const asks = m.orders.filter((o) => o.side === SIDE_ASK).sort((a, b) => Number(a.price - b.price));
       const bids = m.orders.filter((o) => o.side === SIDE_BID).sort((a, b) => Number(b.price - a.price));
@@ -547,14 +521,13 @@ async function runBotTick(epoch: number) {
         );
         updateStats(res.ms);
         const fillPx = state.market?.lastPrice || bestAsk.price;
-        const tapeId = pushTape({
+        pushTape({
           layer: "ER",
           action: "MATCH_BID",
-          detail: `Taker BUY ${qty} @ lim ${sweepPrice} -> filled @ ${fillPx} (price improved)`,
+          detail: `Taker bought ${qty} @ ${fillPx} (limit ${sweepPrice})`,
           ms: Number(res.ms.toFixed(1)),
           sig: res.sig,
         });
-        recordCuAsync(res.sig, tapeId, sEpoch);
       } else if (bestBid) {
         const sweepPrice = bestBid.price > 2n ? bestBid.price - 2n : 1n;
         const qty = BigInt(10 + ((step * 5) % 25));
@@ -564,36 +537,34 @@ async function runBotTick(epoch: number) {
         );
         updateStats(res.ms);
         const fillPx = state.market?.lastPrice || bestBid.price;
-        const tapeId = pushTape({
+        pushTape({
           layer: "ER",
           action: "MATCH_ASK",
-          detail: `Taker SELL ${qty} @ lim ${sweepPrice} -> filled @ ${fillPx}`,
+          detail: `Taker sold ${qty} @ ${fillPx} (limit ${sweepPrice})`,
           ms: Number(res.ms.toFixed(1)),
           sig: res.sig,
         });
-        recordCuAsync(res.sig, tapeId, sEpoch);
       }
     } else {
       const isMakerA = step % 2 === 0;
       const kp = isMakerA ? makerA : makerB;
       const label = isMakerA ? "Maker A" : "Maker B";
       const side = (step >> 1) % 2 === 0 ? SIDE_ASK : SIDE_BID;
-      const offset = 1 + (step % 4);
+      const offset = 1 + (step % 5);
       const price = BigInt(side === SIDE_ASK ? midPrice + offset : Math.max(85, midPrice - offset));
-      const qty = BigInt(15 + ((step * 11) % 35));
+      const qty = BigInt(20 + ((step * 11) % 55));
       const res = await sendErTx(
         new Transaction().add(ixPlaceOrder(kp.publicKey, marketPda, side, price, qty)),
         [kp],
       );
       updateStats(res.ms);
-      const tapeId = pushTape({
+      pushTape({
         layer: "ER",
         action: side === SIDE_BID ? "BID" : "ASK",
-        detail: `${label} ${side === SIDE_BID ? "BUY" : "SELL"} ${qty} @ ${price}`,
+        detail: `${label} ${side === SIDE_BID ? "buy" : "sell"} ${qty} @ ${price}`,
         ms: Number(res.ms.toFixed(1)),
         sig: res.sig,
       });
-      recordCuAsync(res.sig, tapeId, sEpoch);
     }
   } catch (e) {
     state.error = (e as Error).message;
@@ -625,7 +596,6 @@ function stopBot() {
 
 async function placeManualOrder(side: number) {
   if (state.phase !== "ER_LIVE" || !erConn || !marketPda || !taker) return;
-  const sEpoch = sessionEpoch;
   const pxEl = document.getElementById("in-px") as HTMLInputElement;
   const qtyEl = document.getElementById("in-qty") as HTMLInputElement;
   const price = BigInt(Math.max(1, Math.floor(Number(pxEl.value) || 100)));
@@ -636,14 +606,13 @@ async function placeManualOrder(side: number) {
       [taker],
     );
     updateStats(res.ms);
-    const tapeId = pushTape({
+    pushTape({
       layer: "ER",
       action: side === SIDE_BID ? "USER_BID" : "USER_ASK",
-      detail: `Manual ${side === SIDE_BID ? "BUY" : "SELL"} ${qty} @ ${price}`,
+      detail: `Manual ${side === SIDE_BID ? "buy" : "sell"} ${qty} @ ${price}`,
       ms: Number(res.ms.toFixed(1)),
       sig: res.sig,
     });
-    recordCuAsync(res.sig, tapeId, sEpoch);
   } catch (e) {
     state.error = (e as Error).message;
     render();
@@ -698,20 +667,18 @@ async function runAdversarialProbe(kind: string) {
 
 async function commitCheckpoint() {
   if (state.phase !== "ER_LIVE" || !erConn || !marketPda || !authority) return;
-  const sEpoch = sessionEpoch;
   try {
     const res = await sendErTx(
       new Transaction().add(ixCommitMarket(authority.publicKey, marketPda)),
       [authority],
     );
-    const tapeId = pushTape({
+    pushTape({
       layer: "BASE",
       action: "COMMIT",
-      detail: "Scheduled authority-gated ScheduleIntentBundle Commit -> checkpointing to Solana Devnet",
+      detail: "Scheduled commit to Solana Devnet",
       ms: Number(res.ms.toFixed(1)),
       sig: res.sig,
     });
-    recordCuAsync(res.sig, tapeId, sEpoch);
   } catch (e) {
     state.error = (e as Error).message;
     render();
@@ -720,7 +687,6 @@ async function commitCheckpoint() {
 
 async function settleAndUndelegate() {
   if (state.phase !== "ER_LIVE" || !erConn || !marketPda || !authority) return;
-  const sEpoch = sessionEpoch;
   stopBot();
   state.phase = "SETTLING";
   render();
@@ -729,14 +695,13 @@ async function settleAndUndelegate() {
       new Transaction().add(ixCommitAndUndelegate(authority.publicKey, marketPda)),
       [authority],
     );
-    const tapeId = pushTape({
+    pushTape({
       layer: "ER",
       action: "UNDELEGATE",
-      detail: "Scheduled CommitAndUndelegate -> waiting for Lean processUndelegation on Base",
+      detail: "Scheduled undelegation back to Solana Devnet",
       ms: Number(res.ms.toFixed(1)),
       sig: res.sig,
     });
-    recordCuAsync(res.sig, tapeId, sEpoch);
     cleanupErSession();
 
     for (let i = 0; i < 45; i++) {
@@ -786,26 +751,32 @@ function el(tag: string, className?: string, text?: string): HTMLElement {
   return node;
 }
 
+const BOOK_LEVELS_PER_SIDE = 6;
+
+function makeGhostRow(sideClass: "ask" | "bid"): HTMLElement {
+  const row = el("div", `book-row ${sideClass} ghost`);
+  row.append(el("span", "px", "-"), el("span", "qty", "-"), el("span", "trd", "-"));
+  return row;
+}
+
 function renderBookSide(
   containerId: string,
   orders: Array<{ orderId: bigint; price: bigint; remaining: bigint; traderIdx: number }>,
   sideClass: "ask" | "bid",
   maxQty: number,
-  emptyText: string,
 ) {
   const container = document.getElementById(containerId);
   if (!container) return;
   container.replaceChildren();
-  if (orders.length === 0) {
-    const empty = el("div", undefined, emptyText);
-    empty.style.color = "var(--text-muted)";
-    empty.style.padding = "8px 6px";
-    container.appendChild(empty);
-    return;
+
+  const padCount = Math.max(0, BOOK_LEVELS_PER_SIDE - orders.length);
+  if (sideClass === "ask") {
+    for (let i = 0; i < padCount; i++) container.appendChild(makeGhostRow("ask"));
   }
+
   for (const o of orders) {
     const row = el("div", `book-row ${sideClass}`);
-    row.title = `Click to set Limit Price = ${o.price}`;
+    row.title = `Click to set limit price to ${o.price}`;
     row.addEventListener("click", () => {
       const pxEl = document.getElementById("in-px") as HTMLInputElement | null;
       if (pxEl) pxEl.value = o.price.toString();
@@ -814,12 +785,15 @@ function renderBookSide(
     depth.style.width = `${Math.min(100, (Number(o.remaining) / maxQty) * 100)}%`;
     row.append(
       depth,
-      el("span", "oid", `#${o.orderId}`),
       el("span", "px", o.price.toString()),
       el("span", "qty", o.remaining.toString()),
       el("span", "trd", TRADER_LABELS[o.traderIdx] ?? `T${o.traderIdx}`),
     );
     container.appendChild(row);
+  }
+
+  if (sideClass === "bid") {
+    for (let i = 0; i < padCount; i++) container.appendChild(makeGhostRow("bid"));
   }
 }
 
@@ -832,11 +806,6 @@ function render() {
     pillPhase.textContent = state.phase;
     pillPhase.className = "pill " + (live ? "green" : state.phase === "SETTLED" ? "amber" : "cyan");
   }
-  setElText("pill-prog", state.programId.slice(0, 6) + "..." + state.programId.slice(-4));
-  setElText(
-    "market-pda-label",
-    state.marketPda ? `Market ${state.marketPda.slice(0, 8)}...${state.marketPda.slice(-6)}` : "No market PDA",
-  );
   setElText("inv-base", `${fmtNum(state.currentBase)} / ${fmtNum(state.initialBase)}`);
   setElText("inv-quote", `${fmtNum(state.currentQuote)} / ${fmtNum(state.initialQuote)}`);
   setElText(
@@ -845,15 +814,7 @@ function render() {
   );
   setElText(
     "inv-er",
-    state.erFqdn ? state.erFqdn.replace("https://", "").replace("/", "") : "not delegated",
-  );
-  setElText(
-    "inv-owner",
-    state.baseOwner
-      ? state.baseOwner.startsWith("DELeGG")
-        ? "DelegationProgram"
-        : "LeanCLOB"
-      : "-",
+    state.erFqdn ? state.erFqdn.replace("https://", "").replace("/", "") : "Not delegated",
   );
 
   const errBox = document.getElementById("err-box");
@@ -863,7 +824,9 @@ function render() {
   }
 
   setDisabled("sel-region", busy || live);
+  setDisabled("sel-region-center", busy || live);
   setDisabled("btn-init", busy || live);
+  setDisabled("btn-init-center", busy || live);
   setDisabled("btn-bot", !live);
   setElText("btn-bot", state.botRunning ? "2. Stop bot" : "2. Run bot");
   setDisabled("btn-commit", !live);
@@ -876,14 +839,12 @@ function render() {
 
   setElText("m-p50", state.stats.txCount ? `${state.stats.p50Ms} ms` : "-");
   setElText("m-min", state.stats.txCount ? `min ${state.stats.minMs} ms` : "min -");
-  setElText("m-cu", state.stats.avgCu ? `${state.stats.avgCu} CU` : "-");
-  setElText("m-txs", String(state.stats.txCount));
 
   if (state.market) {
     const m = state.market;
     setElText("book-seq", `SEQ ${m.seq}`);
     setElText("m-trades", m.totalTrades.toString());
-    setElText("m-vol", `vol ${fmtNum(m.totalBaseVol)} base`);
+    setElText("m-vol", `${fmtNum(m.totalBaseVol)} SOL traded`);
     setElText("last-price", m.lastPrice !== 0n ? `$${m.lastPrice} (${m.lastQty})` : "-");
 
     const asks = m.orders
@@ -906,8 +867,8 @@ function render() {
       ...bids.map((o) => Number(o.remaining)),
     );
 
-    renderBookSide("asks-list", [...asks].slice(0, 7).reverse(), "ask", maxQty, "No resting asks");
-    renderBookSide("bids-list", bids.slice(0, 7), "bid", maxQty, "No resting bids");
+    renderBookSide("asks-list", [...asks].slice(0, BOOK_LEVELS_PER_SIDE).reverse(), "ask", maxQty);
+    renderBookSide("bids-list", bids.slice(0, BOOK_LEVELS_PER_SIDE), "bid", maxQty);
 
     const tradersEl = document.getElementById("traders-body");
     if (tradersEl) {
@@ -915,14 +876,7 @@ function render() {
       for (const t of m.traders) {
         const tr = document.createElement("tr");
         const tdName = document.createElement("td");
-        const strong = el("strong", undefined, TRADER_LABELS[t.idx] ?? `Trader ${t.idx}`);
-        const addr = el(
-          "span",
-          undefined,
-          ` ${t.owner.toBase58().slice(0, 4)}..${t.owner.toBase58().slice(-4)}`,
-        );
-        addr.style.color = "var(--text-muted)";
-        tdName.append(strong, addr);
+        tdName.appendChild(el("strong", undefined, TRADER_LABELS[t.idx] ?? `Trader ${t.idx}`));
 
         const tdBf = el("td", "num", fmtNum(t.baseFree));
         const tdBl = el("td", "num", fmtNum(t.baseLocked));
@@ -934,19 +888,24 @@ function render() {
         tradersEl.appendChild(tr);
       }
     }
+  } else {
+    renderBookSide("asks-list", [], "ask", 1);
+    renderBookSide("bids-list", [], "bid", 1);
   }
 
   setElText("tape-count", `${state.tape.length} events`);
+  const emptyStage = document.getElementById("empty-stage");
   const tapeEl = document.getElementById("tape-list");
+  const showEmpty = state.tape.length === 0 && state.phase === "IDLE";
+  if (emptyStage) emptyStage.style.display = showEmpty ? "flex" : "none";
   if (tapeEl) {
+    tapeEl.style.display = showEmpty ? "none" : "block";
     tapeEl.replaceChildren();
     for (const e of state.tape) {
       const row = el("div", "tape-row");
       const ts = el("span", undefined, new Date(e.ts).toTimeString().slice(0, 8));
       ts.style.color = "var(--text-muted)";
-      const badge = el("span", `badge ${e.layer}`, e.layer);
-      const action = el("span", undefined, e.action);
-      action.style.fontWeight = "600";
+      const action = el("span", `action-tag ${e.layer}`, e.action);
       const detail = el("span", undefined, e.detail);
       detail.style.color = "var(--text-primary)";
       detail.style.overflow = "hidden";
@@ -955,9 +914,6 @@ function render() {
       const ms = el("span", undefined, e.ms ? `${e.ms} ms` : "-");
       ms.style.textAlign = "right";
       ms.style.color = "var(--cyan)";
-      const cu = el("span", undefined, e.cu ? `${e.cu} CU` : "-");
-      cu.style.textAlign = "right";
-      cu.style.color = "var(--text-secondary)";
 
       let sigNode: HTMLElement;
       if (e.sig && /^[1-9A-HJ-NP-Za-km-z]{32,96}$/.test(e.sig)) {
@@ -972,7 +928,7 @@ function render() {
         sigNode = el("span", "sig-link", "-");
       }
 
-      row.append(ts, badge, action, detail, ms, cu, sigNode);
+      row.append(ts, action, detail, ms, sigNode);
       tapeEl.appendChild(row);
     }
   }
@@ -1015,8 +971,12 @@ async function autoSelectClosestRegion() {
   const results = (await Promise.all(keys.map(probeRegionRtt))).filter(
     (r): r is { region: RegionKey; rttMs: number } => r !== null,
   );
-  const sel = document.getElementById("sel-region") as HTMLSelectElement | null;
-  if (sel) {
+  const selects = [
+    document.getElementById("sel-region") as HTMLSelectElement | null,
+    document.getElementById("sel-region-center") as HTMLSelectElement | null,
+  ];
+  for (const sel of selects) {
+    if (!sel) continue;
     for (const r of results) {
       const opt = Array.from(sel.options).find((o) => o.value === r.region);
       if (opt) opt.textContent = `${REGION_LABELS[r.region]}, ${Math.round(r.rttMs)}ms RTT`;
@@ -1027,16 +987,30 @@ async function autoSelectClosestRegion() {
     const best = results[0];
     if (best) {
       state.region = best.region;
-      if (sel) sel.value = best.region;
+      for (const sel of selects) {
+        if (sel) sel.value = best.region;
+      }
     }
   }
 }
 
-document.getElementById("sel-region")?.addEventListener("change", (ev) => {
+function syncRegionSelects(region: RegionKey) {
   userPickedRegion = true;
-  state.region = (ev.target as HTMLSelectElement).value as RegionKey;
+  state.region = region;
+  const topSel = document.getElementById("sel-region") as HTMLSelectElement | null;
+  const centerSel = document.getElementById("sel-region-center") as HTMLSelectElement | null;
+  if (topSel) topSel.value = region;
+  if (centerSel) centerSel.value = region;
+}
+
+document.getElementById("sel-region")?.addEventListener("change", (ev) => {
+  syncRegionSelects((ev.target as HTMLSelectElement).value as RegionKey);
+});
+document.getElementById("sel-region-center")?.addEventListener("change", (ev) => {
+  syncRegionSelects((ev.target as HTMLSelectElement).value as RegionKey);
 });
 document.getElementById("btn-init")?.addEventListener("click", () => initAndDelegate());
+document.getElementById("btn-init-center")?.addEventListener("click", () => initAndDelegate());
 document.getElementById("btn-bot")?.addEventListener("click", () => (state.botRunning ? stopBot() : startBot()));
 document.getElementById("btn-commit")?.addEventListener("click", () => commitCheckpoint());
 document.getElementById("btn-settle")?.addEventListener("click", () => settleAndUndelegate());

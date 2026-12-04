@@ -19,13 +19,13 @@
       --text-secondary: #8b95a5;
       --text-muted: #566070;
       --bid: #34d399;
-      --bid-bg: rgba(52, 211, 153, 0.11);
+      --bid-bg: rgba(52, 211, 153, 0.12);
       --ask: #f87171;
-      --ask-bg: rgba(248, 113, 113, 0.11);
+      --ask-bg: rgba(248, 113, 113, 0.12);
       --amber: #f59e0b;
-      --amber-bg: rgba(245, 158, 11, 0.11);
+      --amber-bg: rgba(245, 158, 11, 0.12);
       --cyan: #38bdf8;
-      --cyan-bg: rgba(56, 189, 248, 0.11);
+      --cyan-bg: rgba(56, 189, 248, 0.12);
       --font-display: "Space Grotesk", system-ui, sans-serif;
       --font-mono: "IBM Plex Mono", ui-monospace, monospace;
     }
@@ -63,7 +63,7 @@
     .topbar-left {
       display: flex;
       align-items: center;
-      gap: 14px;
+      gap: 12px;
       min-width: 0;
     }
     .brand {
@@ -89,12 +89,6 @@
       background: var(--border-strong);
       flex-shrink: 0;
     }
-    .status-group {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      min-width: 0;
-    }
     .pill {
       padding: 3px 8px;
       border-radius: 3px;
@@ -116,7 +110,6 @@
       overflow: hidden;
       text-overflow: ellipsis;
     }
-    .meta-inline strong { color: var(--text-primary); font-weight: 500; }
 
     .topbar-actions {
       display: flex;
@@ -143,19 +136,19 @@
       border-color: rgba(255, 255, 255, 0.24);
     }
     button:disabled, select:disabled { opacity: 0.38; cursor: not-allowed; }
-    button.primary { background: var(--cyan-bg); border-color: rgba(56, 189, 248, 0.45); color: var(--cyan); }
-    button.primary:hover:not(:disabled) { background: rgba(56, 189, 248, 0.2); }
+    button.primary { background: var(--cyan-bg); border-color: rgba(56, 189, 248, 0.5); color: var(--cyan); }
+    button.primary:hover:not(:disabled) { background: rgba(56, 189, 248, 0.22); }
     button.go { background: var(--bid-bg); border-color: rgba(52, 211, 153, 0.45); color: var(--bid); }
-    button.go:hover:not(:disabled) { background: rgba(52, 211, 153, 0.2); }
+    button.go:hover:not(:disabled) { background: rgba(52, 211, 153, 0.22); }
     button.warn { background: var(--amber-bg); border-color: rgba(245, 158, 11, 0.42); color: var(--amber); }
-    button.warn:hover:not(:disabled) { background: rgba(245, 158, 11, 0.2); }
+    button.warn:hover:not(:disabled) { background: rgba(245, 158, 11, 0.22); }
     button.danger { background: var(--ask-bg); border-color: rgba(248, 113, 113, 0.42); color: var(--ask); }
-    button.danger:hover:not(:disabled) { background: rgba(248, 113, 113, 0.2); }
+    button.danger:hover:not(:disabled) { background: rgba(248, 113, 113, 0.22); }
 
     /* Main 2-column full-screen workspace */
     .workspace {
       display: grid;
-      grid-template-columns: 380px 1fr;
+      grid-template-columns: 360px 1fr;
       min-height: 0;
       width: 100%;
     }
@@ -186,55 +179,57 @@
       color: var(--text-secondary);
     }
     .book-body {
-      display: flex;
-      flex-direction: column;
+      display: grid;
+      grid-template-rows: auto 1fr auto 1fr;
       padding: 10px 14px;
       min-height: 0;
-      overflow-y: auto;
+      overflow: hidden;
     }
     .book-cols {
       display: grid;
-      grid-template-columns: 52px 1fr 72px 72px;
+      grid-template-columns: 1fr 1fr 84px;
       font-size: 10px;
       color: var(--text-muted);
       text-transform: uppercase;
       letter-spacing: 0.05em;
-      padding: 0 6px 6px;
+      padding: 0 8px 6px;
       border-bottom: 1px solid var(--border);
     }
     .book-cols span:not(:first-child) { text-align: right; }
+
     .book-side {
-      display: flex;
-      flex-direction: column;
-      gap: 2px;
+      display: grid;
+      grid-auto-rows: 1fr;
+      gap: 3px;
       padding: 6px 0;
-      flex: 1;
-      justify-content: flex-end;
+      min-height: 0;
     }
-    #bids-list { justify-content: flex-start; }
 
     .book-row {
       position: relative;
       display: grid;
-      grid-template-columns: 52px 1fr 72px 72px;
-      padding: 5px 6px;
+      grid-template-columns: 1fr 1fr 84px;
+      padding: 0 8px;
       font-variant-numeric: tabular-nums;
       align-items: center;
       border-radius: 2px;
       cursor: pointer;
+      min-height: 28px;
     }
-    .book-row:hover { background: rgba(255, 255, 255, 0.03); }
+    .book-row:hover { background: rgba(255, 255, 255, 0.035); }
+    .book-row.ghost { cursor: default; opacity: 0.35; }
+    .book-row.ghost:hover { background: transparent; }
     .book-row .depth {
       position: absolute;
       top: 0; bottom: 0; right: 0;
       pointer-events: none;
       transition: width 120ms ease;
+      border-radius: 2px;
     }
     .book-row.ask .depth { background: var(--ask-bg); }
     .book-row.bid .depth { background: var(--bid-bg); }
     .book-row > span { position: relative; z-index: 1; }
-    .book-row .oid { color: var(--text-muted); font-size: 11px; }
-    .book-row .px { font-weight: 600; text-align: right; }
+    .book-row .px { font-weight: 600; font-size: 12.5px; }
     .book-row.ask .px { color: var(--ask); }
     .book-row.bid .px { color: var(--bid); }
     .book-row .qty { text-align: right; color: var(--text-primary); }
@@ -245,7 +240,6 @@
       justify-content: space-between;
       align-items: center;
       padding: 10px 10px;
-      margin: 4px 0;
       background: var(--bg-elevated);
       border-top: 1px solid var(--border);
       border-bottom: 1px solid var(--border);
@@ -314,10 +308,10 @@
     }
     .ticket-btns button { padding: 8px 10px; }
 
-    /* Right column: Telemetry + Live Tape + Bottom Inspector Dock */
+    /* Right column: KPIs + Live Tape (with center blank-state CTA) + Bottom Dock */
     .main-column {
       display: grid;
-      grid-template-rows: auto 1fr 228px;
+      grid-template-rows: auto 1fr 196px;
       min-height: 0;
       min-width: 0;
       background: var(--bg-void);
@@ -333,12 +327,12 @@
 
     .kpi-strip {
       display: grid;
-      grid-template-columns: repeat(4, 1fr);
+      grid-template-columns: repeat(3, 1fr);
       border-bottom: 1px solid var(--border);
       background: var(--bg-surface);
     }
     .kpi {
-      padding: 12px 16px;
+      padding: 12px 18px;
       border-right: 1px solid var(--border);
       min-width: 0;
     }
@@ -369,40 +363,80 @@
       text-overflow: ellipsis;
     }
 
-    /* Live Execution Tape */
+    /* Live Execution Tape + Centered Start Screen */
     .tape-section {
       display: flex;
       flex-direction: column;
       min-height: 0;
       border-bottom: 1px solid var(--border);
+      position: relative;
     }
+    .empty-stage {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      padding: 24px;
+      text-align: center;
+    }
+    .empty-stage h2 {
+      font-family: var(--font-display);
+      font-size: 20px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      color: var(--text-primary);
+    }
+    .empty-stage p {
+      font-size: 12px;
+      color: var(--text-secondary);
+      max-width: 440px;
+    }
+    .empty-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-top: 4px;
+      flex-wrap: wrap;
+      justify-content: center;
+    }
+    .empty-actions button.primary {
+      padding: 10px 18px;
+      font-size: 12px;
+    }
+    .empty-actions select {
+      padding: 10px 12px;
+      font-size: 12px;
+    }
+
     .tape-list {
       flex: 1;
       overflow-y: auto;
-      padding: 6px 16px;
+      padding: 6px 18px;
       font-variant-numeric: tabular-nums;
     }
     .tape-row {
       display: grid;
-      grid-template-columns: 70px 62px 104px 1fr 72px 72px 104px;
-      gap: 10px;
+      grid-template-columns: 68px 104px 1fr 74px 104px;
+      gap: 12px;
       padding: 6px 0;
       border-bottom: 1px solid rgba(255, 255, 255, 0.035);
       font-size: 11.5px;
       align-items: center;
     }
-    .badge {
+    .action-tag {
       display: inline-block;
       padding: 2px 6px;
       border-radius: 2px;
-      font-size: 9.5px;
+      font-size: 10px;
       font-weight: 600;
+      letter-spacing: 0.03em;
       text-align: center;
-      letter-spacing: 0.04em;
     }
-    .badge.ER { background: var(--cyan-bg); color: var(--cyan); }
-    .badge.BASE { background: var(--amber-bg); color: var(--amber); }
-    .badge.REJECT { background: var(--ask-bg); color: var(--ask); }
+    .action-tag.ER { background: var(--cyan-bg); color: var(--cyan); }
+    .action-tag.BASE { background: var(--amber-bg); color: var(--amber); }
+    .action-tag.REJECT { background: var(--ask-bg); color: var(--ask); }
     .sig-link {
       color: var(--text-secondary);
       text-decoration: none;
@@ -411,7 +445,7 @@
     }
     .sig-link:hover { color: var(--text-primary); text-decoration: underline; }
 
-    /* Bottom Dock (Balances | Proofs & Probes) */
+    /* Bottom Dock (Balances | Probes) */
     .dock {
       display: flex;
       flex-direction: column;
@@ -449,7 +483,7 @@
       flex: 1;
       min-height: 0;
       overflow-y: auto;
-      padding: 10px 16px;
+      padding: 8px 18px;
     }
     .tab-panel { display: none; }
     .tab-panel.active { display: block; }
@@ -468,33 +502,21 @@
     th.num, td.num { text-align: right; }
     td { padding: 8px; border-bottom: 1px solid rgba(255, 255, 255, 0.04); font-size: 11.5px; }
 
-    .proofs-layout {
-      display: grid;
-      grid-template-columns: 1fr auto;
-      gap: 20px;
-      align-items: start;
-    }
-    .proof-list {
-      display: grid;
-      grid-template-columns: repeat(2, 1fr);
-      gap: 8px;
-    }
-    .proof-chip {
-      padding: 8px 10px;
-      background: var(--bg-elevated);
-      border: 1px solid var(--border);
-      border-left: 2px solid var(--amber);
-      border-radius: 2px;
-    }
-    .proof-chip .name { color: var(--amber); font-size: 11px; font-weight: 600; }
-    .proof-chip .desc { color: var(--text-secondary); font-size: 10.5px; margin-top: 2px; }
-    .probes-box {
+    .probes-panel {
       display: flex;
-      flex-direction: column;
-      gap: 7px;
-      min-width: 200px;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 16px 0;
+      flex-wrap: wrap;
     }
-    .probes-box .pane-title { margin-bottom: 2px; }
+    .probes-copy {
+      max-width: 520px;
+      color: var(--text-secondary);
+      font-size: 11.5px;
+    }
+    .probes-copy strong { color: var(--amber); font-weight: 600; }
+    .probes-btns { display: flex; gap: 8px; flex-wrap: wrap; }
 
     @media (max-width: 980px) {
       html, body { overflow: auto; }
@@ -503,9 +525,7 @@
       .workspace { grid-template-columns: 1fr; }
       .book-column { border-right: none; border-bottom: 1px solid var(--border); }
       .main-column { grid-template-rows: auto 320px auto; }
-      .kpi-strip { grid-template-columns: repeat(2, 1fr); }
-      .proofs-layout { grid-template-columns: 1fr; }
-      .proof-list { grid-template-columns: 1fr; }
+      .kpi-strip { grid-template-columns: 1fr; }
     }
   </style>
 </head>
@@ -518,11 +538,8 @@
           <span class="pair">SOL / USDC</span>
         </div>
         <div class="divider"></div>
-        <div class="status-group">
-          <span class="pill cyan" id="pill-phase">IDLE</span>
-          <span class="meta-inline">ER <strong id="inv-er">not delegated</strong></span>
-          <span class="meta-inline">Base <strong id="inv-owner">-</strong></span>
-        </div>
+        <span class="pill cyan" id="pill-phase">IDLE</span>
+        <span class="meta-inline" id="inv-er">Not delegated</span>
       </div>
 
       <div class="topbar-actions">
@@ -547,7 +564,7 @@
 
         <div class="book-body">
           <div class="book-cols">
-            <span>ID</span><span>Price</span><span>Size</span><span>Maker</span>
+            <span>Price</span><span>Size</span><span>Maker</span>
           </div>
           <div class="book-side" id="asks-list"></div>
 
@@ -569,7 +586,7 @@
           <div class="ticket-fields">
             <div class="field">
               <label for="in-px">Limit price</label>
-              <input id="in-px" type="number" value="103" min="1" />
+              <input id="in-px" type="number" value="101" min="1" />
             </div>
             <div class="field">
               <label for="in-qty">Quantity</label>
@@ -593,38 +610,46 @@
               <div class="kpi-sub" id="m-min">min -</div>
             </div>
             <div class="kpi">
-              <div class="kpi-label">Avg compute</div>
-              <div class="kpi-val" id="m-cu">-</div>
-              <div class="kpi-sub">24,320 B, sBPF v3, 0 heap</div>
+              <div class="kpi-label">Matches</div>
+              <div class="kpi-val" id="m-trades">0</div>
+              <div class="kpi-sub" id="m-vol">0 SOL traded</div>
             </div>
             <div class="kpi">
-              <div class="kpi-label">Matches / txs</div>
-              <div class="kpi-val"><span id="m-trades">0</span> <span style="font-size:13px;color:var(--text-muted)">/ <span id="m-txs">0</span></span></div>
-              <div class="kpi-sub" id="m-vol">vol 0 base</div>
-            </div>
-            <div class="kpi">
-              <div class="kpi-label">Conservation check</div>
-              <div class="kpi-val ok" id="inv-status" style="font-size:14px;margin-top:6px">20 proofs, 0 sorry</div>
-              <div class="kpi-sub">Base <span id="inv-base">0 / 2,500</span>, Quote <span id="inv-quote">0 / 2,000,000</span></div>
+              <div class="kpi-label">Supply conservation</div>
+              <div class="kpi-val ok" id="inv-status" style="font-size:15px;margin-top:5px">20 proofs, 0 sorry</div>
+              <div class="kpi-sub"><span id="inv-base">0 / 2,500</span> SOL, <span id="inv-quote">0 / 2,000,000</span> USDC</div>
             </div>
           </div>
         </div>
 
         <section class="tape-section">
           <div class="pane-head">
-            <span class="pane-title">Execution tape</span>
-            <span class="pane-title"><span id="market-pda-label">No market PDA</span>, <span id="tape-count">0 events</span></span>
+            <span class="pane-title">Live trades</span>
+            <span class="pane-title" id="tape-count">0 events</span>
           </div>
-          <div class="tape-list" id="tape-list"></div>
+
+          <div class="empty-stage" id="empty-stage">
+            <h2>Start a market session on MagicBlock ER</h2>
+            <p>Creates a 1,280-byte Lean 4 market PDA on Solana Devnet, delegates it to an Ephemeral Rollup, and seeds a 10-level live orderbook.</p>
+            <div class="empty-actions">
+              <select id="sel-region-center" title="MagicBlock ER region">
+                <option value="asia">Asia (10ms)</option>
+                <option value="eu">Europe (10ms)</option>
+                <option value="us">US (10ms)</option>
+              </select>
+              <button class="primary" id="btn-init-center">Init and delegate to ER</button>
+            </div>
+          </div>
+
+          <div class="tape-list" id="tape-list" style="display:none"></div>
         </section>
 
         <section class="dock">
           <div class="dock-tabs">
             <div class="tab-group">
               <button class="tab-btn active" data-tab="balances">Trader balances</button>
-              <button class="tab-btn" data-tab="proofs">Lean 4 proofs and probes (20)</button>
+              <button class="tab-btn" data-tab="proofs">Adversarial probes</button>
             </div>
-            <span class="pane-title" id="pill-prog">GF5cfo...Znya</span>
           </div>
 
           <div class="dock-body">
@@ -633,16 +658,16 @@
                 <thead>
                   <tr>
                     <th>Trader</th>
-                    <th class="num">Base free</th>
-                    <th class="num">Base locked</th>
-                    <th class="num">Quote free</th>
-                    <th class="num">Quote locked</th>
+                    <th class="num">SOL free</th>
+                    <th class="num">SOL locked</th>
+                    <th class="num">USDC free</th>
+                    <th class="num">USDC locked</th>
                   </tr>
                 </thead>
                 <tbody id="traders-body">
                   <tr>
-                    <td colspan="5" style="color:var(--text-muted);padding:16px 8px">
-                      Click <strong>1. Init and delegate</strong> to create a market PDA on Devnet and delegate it to MagicBlock ER.
+                    <td colspan="5" style="color:var(--text-muted);padding:14px 8px">
+                      Balances appear here once the market is initialized.
                     </td>
                   </tr>
                 </tbody>
@@ -650,28 +675,11 @@
             </div>
 
             <div class="tab-panel" id="tab-proofs">
-              <div class="proofs-layout">
-                <div class="proof-list">
-                  <div class="proof-chip">
-                    <div class="name">7 Nat accounting theorems</div>
-                    <div class="desc">Supply conservation, price improvement refund, collateral solvency, and cancel roundtrip.</div>
-                  </div>
-                  <div class="proof-chip">
-                    <div class="name">4 on-chain comparator theorems</div>
-                    <div class="desc">Crossing predicates and strict FIFO price-time order on (price, orderId).</div>
-                  </div>
-                  <div class="proof-chip">
-                    <div class="name">8 order and cancel guard theorems</div>
-                    <div class="desc">Pre-write rejection for wrong owner, duplicate stub, non-signer, zero price or qty, and u64 overflow.</div>
-                  </div>
-                  <div class="proof-chip">
-                    <div class="name">1 authority commit guard</div>
-                    <div class="desc">Non-authority ER signers fail before CPI. Axioms: [propext, Classical.choice, Quot.sound].</div>
-                  </div>
+              <div class="probes-panel">
+                <div class="probes-copy">
+                  <strong>20 Lean 4 theorems, 0 sorry.</strong> Send invalid orders or unauthorized commits directly to the ER to see pre-write guards reject them on-chain.
                 </div>
-
-                <div class="probes-box">
-                  <span class="pane-title">Live adversarial probes</span>
+                <div class="probes-btns">
                   <button class="danger" id="p-ovf" disabled>Try u64 overflow</button>
                   <button class="danger" id="p-zero" disabled>Try price = 0</button>
                   <button class="danger" id="p-auth" disabled>Try non-auth commit</button>
