@@ -798,13 +798,18 @@ function renderBookSide(
   container.replaceChildren();
   if (orders.length === 0) {
     const empty = el("div", undefined, emptyText);
-    empty.style.color = "var(--muted)";
+    empty.style.color = "var(--text-muted)";
     empty.style.padding = "8px 6px";
     container.appendChild(empty);
     return;
   }
   for (const o of orders) {
     const row = el("div", `book-row ${sideClass}`);
+    row.title = `Click to set Limit Price = ${o.price}`;
+    row.addEventListener("click", () => {
+      const pxEl = document.getElementById("in-px") as HTMLInputElement | null;
+      if (pxEl) pxEl.value = o.price.toString();
+    });
     const depth = el("div", "depth");
     depth.style.width = `${Math.min(100, (Number(o.remaining) / maxQty) * 100)}%`;
     row.append(
@@ -836,18 +841,18 @@ function render() {
   setElText("inv-quote", `${fmtNum(state.currentQuote)} / ${fmtNum(state.initialQuote)}`);
   setElText(
     "inv-status",
-    state.market ? (state.conservationOk ? "RUNTIME SUM OK (0 DRIFT)" : "VIOLATION") : "20 LEAN THEOREMS (0 SORRY)",
+    state.market ? (state.conservationOk ? "0 DRIFT · SUM OK" : "VIOLATION") : "20 PROOFS · 0 SORRY",
   );
   setElText(
     "inv-er",
-    state.erFqdn ? state.erFqdn.replace("https://", "").replace("/", "") + " (10ms)" : "not delegated",
+    state.erFqdn ? state.erFqdn.replace("https://", "").replace("/", "") : "not delegated",
   );
   setElText(
     "inv-owner",
     state.baseOwner
       ? state.baseOwner.startsWith("DELeGG")
-        ? "DelegationProgram (locked)"
-        : "LeanCLOB (settled)"
+        ? "DelegationProgram"
+        : "LeanCLOB"
       : "—",
   );
 
@@ -860,7 +865,7 @@ function render() {
   setDisabled("sel-region", busy || live);
   setDisabled("btn-init", busy || live);
   setDisabled("btn-bot", !live);
-  setElText("btn-bot", state.botRunning ? "2. Stop Live Matching Bot" : "2. Start Live Matching Bot");
+  setElText("btn-bot", state.botRunning ? "2. Stop Bot" : "2. Run Bot");
   setDisabled("btn-commit", !live);
   setDisabled("btn-settle", !live);
   setDisabled("btn-buy", !live);
@@ -916,15 +921,15 @@ function render() {
           undefined,
           ` ${t.owner.toBase58().slice(0, 4)}..${t.owner.toBase58().slice(-4)}`,
         );
-        addr.style.color = "var(--muted)";
+        addr.style.color = "var(--text-muted)";
         tdName.append(strong, addr);
 
         const tdBf = el("td", "num", fmtNum(t.baseFree));
         const tdBl = el("td", "num", fmtNum(t.baseLocked));
-        tdBl.style.color = "var(--slate)";
+        tdBl.style.color = "var(--text-secondary)";
         const tdQf = el("td", "num", fmtNum(t.quoteFree));
         const tdQl = el("td", "num", fmtNum(t.quoteLocked));
-        tdQl.style.color = "var(--slate)";
+        tdQl.style.color = "var(--text-secondary)";
         tr.append(tdName, tdBf, tdBl, tdQf, tdQl);
         tradersEl.appendChild(tr);
       }
@@ -938,21 +943,21 @@ function render() {
     for (const e of state.tape) {
       const row = el("div", "tape-row");
       const ts = el("span", undefined, new Date(e.ts).toTimeString().slice(0, 8));
-      ts.style.color = "var(--muted)";
+      ts.style.color = "var(--text-muted)";
       const badge = el("span", `badge ${e.layer}`, e.layer);
       const action = el("span", undefined, e.action);
       action.style.fontWeight = "600";
       const detail = el("span", undefined, e.detail);
-      detail.style.color = "var(--chalk)";
+      detail.style.color = "var(--text-primary)";
       detail.style.overflow = "hidden";
       detail.style.textOverflow = "ellipsis";
       detail.style.whiteSpace = "nowrap";
       const ms = el("span", undefined, e.ms ? `${e.ms} ms` : "—");
       ms.style.textAlign = "right";
-      ms.style.color = "var(--er-cyan)";
+      ms.style.color = "var(--cyan)";
       const cu = el("span", undefined, e.cu ? `${e.cu} CU` : "—");
       cu.style.textAlign = "right";
-      cu.style.color = "var(--slate)";
+      cu.style.color = "var(--text-secondary)";
 
       let sigNode: HTMLElement;
       if (e.sig && /^[1-9A-HJ-NP-Za-km-z]{32,96}$/.test(e.sig)) {
@@ -1040,6 +1045,17 @@ document.getElementById("btn-sell")?.addEventListener("click", () => placeManual
 document.getElementById("p-ovf")?.addEventListener("click", () => runAdversarialProbe("overflow"));
 document.getElementById("p-zero")?.addEventListener("click", () => runAdversarialProbe("zero_price"));
 document.getElementById("p-auth")?.addEventListener("click", () => runAdversarialProbe("unauth_commit"));
+
+document.querySelectorAll<HTMLButtonElement>(".tab-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const tab = btn.dataset.tab;
+    if (!tab) return;
+    document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b === btn));
+    document.querySelectorAll(".tab-panel").forEach((p) => {
+      p.classList.toggle("active", p.id === `tab-${tab}`);
+    });
+  });
+});
 
 render();
 autoSelectClosestRegion().catch(() => {});
