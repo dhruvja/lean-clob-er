@@ -4,18 +4,24 @@
   "type": "module",
   "private": true,
   "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
     "e2e": "bun run src/e2e.ts",
-    "demo": "bun run src/demo-server.ts",
     "typecheck": "bunx tsc --noEmit"
   },
   "devDependencies": {
-    "@types/bun": "latest"
+    "@types/bun": "latest",
+    "@vercel/node": "^36.0.0",
+    "vite": "^8.4.1",
+    "vite-plugin-node-polyfills": "^0.28.0"
   },
   "peerDependencies": {
     "typescript": "^7"
   },
   "dependencies": {
     "@magicblock-labs/ephemeral-rollups-sdk": "^0.20.0",
-    "@solana/web3.js": "^1.98.4"
+    "@solana/web3.js": "^1.98.4",
+    "buffer": "^6.0.3"
   }
 }

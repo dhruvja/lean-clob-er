@@ -58,9 +58,20 @@ cd ../client
 bun install
 bun run e2e
 
-# 4. Launch live trading terminal UI (http://localhost:3456)
-bun run demo
+# 4. Launch live trading terminal UI locally (http://localhost:3456)
+bun run dev
+
+# 5. Build static bundle for Vercel (Root Directory: client, Preset: Vite, Output: dist)
+bun run build
 ```
+
+### Deploying the live demo to Vercel
+
+- **Root Directory**: `client`
+- **Framework Preset**: `Vite`
+- **Build Command**: `vite build`
+- **Output Directory**: `dist`
+- **Environment Variable (recommended)**: `DEVNET_FUNDER_SECRET` (JSON byte array of a devnet-only wallet) so `/api/fund` sends `0.05 SOL` instantly without hitting public Devnet faucet rate limits.
 
 ## Disclaimer
 

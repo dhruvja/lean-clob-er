@@ -11,7 +11,9 @@ program/build/
 lean-svm/.lake/
 lean-svm/build/
 
-# Node / Bun
+# Node / Bun / Vite
 client/node_modules/
+client/dist/
+client/.vercel/
 client/bun.lockb
 .DS_Store

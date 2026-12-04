@@ -50,7 +50,6 @@
       border-right: 1px solid var(--hairline);
     }
 
-    /* Top instrument bar */
     .topbar {
       display: flex;
       align-items: center;
@@ -60,27 +59,10 @@
       border-bottom: 1px solid var(--hairline);
       gap: 16px;
     }
-    .brand {
-      display: flex;
-      align-items: baseline;
-      gap: 10px;
-    }
-    .brand h1 {
-      font-family: var(--font-display);
-      font-size: 16px;
-      font-weight: 700;
-      letter-spacing: -0.02em;
-    }
-    .brand .tag {
-      font-size: 11px;
-      color: var(--slate);
-    }
-    .pills {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      flex-wrap: wrap;
-    }
+    .brand { display: flex; align-items: baseline; gap: 10px; }
+    .brand h1 { font-family: var(--font-display); font-size: 16px; font-weight: 700; letter-spacing: -0.02em; }
+    .brand .tag { font-size: 11px; color: var(--slate); }
+    .pills { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .pill {
       padding: 3px 8px;
       border: 1px solid var(--hairline-strong);
@@ -93,7 +75,6 @@
     .pill.cyan { border-color: rgba(56, 189, 248, 0.4); background: var(--er-wash); color: var(--er-cyan); }
     .pill.green { border-color: rgba(52, 211, 153, 0.4); background: var(--bid-wash); color: var(--bid-phosphor); }
 
-    /* Signature Live Invariant Strip */
     .invariant-strip {
       display: flex;
       align-items: center;
@@ -112,7 +93,6 @@
     .inv-val.amber { color: var(--proof-amber); }
     .inv-val.cyan { color: var(--er-cyan); }
 
-    /* Main 3-column floor */
     .floor {
       display: grid;
       grid-template-columns: 360px 1fr 390px;
@@ -142,13 +122,8 @@
       letter-spacing: 0.08em;
       color: var(--slate);
     }
-    .pane-body {
-      padding: 12px 14px;
-      overflow-y: auto;
-      flex: 1;
-    }
+    .pane-body { padding: 12px 14px; overflow-y: auto; flex: 1; }
 
-    /* Orderbook Ladder */
     .book-cols {
       display: grid;
       grid-template-columns: 56px 1fr 74px 72px;
@@ -158,14 +133,8 @@
       padding: 0 4px 6px;
       border-bottom: 1px solid var(--hairline);
     }
-    .book-cols span:nth-child(2), .book-cols span:nth-child(3) { text-align: right; }
-    .book-cols span:nth-child(4) { text-align: right; }
-    .book-side {
-      display: flex;
-      flex-direction: column;
-      gap: 2px;
-      margin: 6px 0;
-    }
+    .book-cols span:nth-child(2), .book-cols span:nth-child(3), .book-cols span:nth-child(4) { text-align: right; }
+    .book-side { display: flex; flex-direction: column; gap: 2px; margin: 6px 0; }
     .book-row {
       position: relative;
       display: grid;
@@ -202,18 +171,12 @@
     }
     .spread-bar .last { font-size: 15px; font-weight: 600; font-family: var(--font-display); }
 
-    /* Center control + ledger + metrics */
-    .controls {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-      margin-bottom: 14px;
-    }
-    button {
+    .controls { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; align-items: center; }
+    select, button {
       font-family: var(--font-mono);
       font-size: 11px;
       font-weight: 600;
-      padding: 7px 12px;
+      padding: 7px 10px;
       border: 1px solid var(--hairline-strong);
       background: var(--obsidian-well);
       color: var(--chalk);
@@ -221,7 +184,7 @@
       transition: background 100ms, border-color 100ms;
     }
     button:hover:not(:disabled) { background: #1d2530; border-color: rgba(255,255,255,0.3); }
-    button:disabled { opacity: 0.4; cursor: not-allowed; }
+    button:disabled, select:disabled { opacity: 0.4; cursor: not-allowed; }
     button.primary { background: rgba(56, 189, 248, 0.16); border-color: rgba(56, 189, 248, 0.55); color: var(--er-cyan); }
     button.primary:hover:not(:disabled) { background: rgba(56, 189, 248, 0.25); }
     button.go { background: rgba(52, 211, 153, 0.16); border-color: rgba(52, 211, 153, 0.55); color: var(--bid-phosphor); }
@@ -229,17 +192,8 @@
     button.warn { background: rgba(245, 158, 11, 0.14); border-color: rgba(245, 158, 11, 0.5); color: var(--proof-amber); }
     button.danger { background: rgba(248, 113, 113, 0.14); border-color: rgba(248, 113, 113, 0.5); color: var(--ask-vermilion); }
 
-    .metrics-grid {
-      display: grid;
-      grid-template-columns: repeat(4, 1fr);
-      gap: 8px;
-      margin-bottom: 14px;
-    }
-    .metric {
-      padding: 9px 10px;
-      background: var(--obsidian-well);
-      border: 1px solid var(--hairline);
-    }
+    .metrics-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 14px; }
+    .metric { padding: 9px 10px; background: var(--obsidian-well); border: 1px solid var(--hairline); }
     .metric .k { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
     .metric .v { font-size: 17px; font-weight: 600; font-family: var(--font-display); font-variant-numeric: tabular-nums; margin-top: 2px; }
     .metric .sub { font-size: 10px; color: var(--slate); margin-top: 2px; }
@@ -255,11 +209,7 @@
       border-bottom: 1px solid var(--hairline);
     }
     th.num, td.num { text-align: right; }
-    td {
-      padding: 6px;
-      border-bottom: 1px solid rgba(255,255,255,0.04);
-      font-size: 11px;
-    }
+    td { padding: 6px; border-bottom: 1px solid rgba(255,255,255,0.04); font-size: 11px; }
     .manual-row {
       display: flex;
       align-items: center;
@@ -279,7 +229,6 @@
       font-size: 11px;
     }
 
-    /* Lean Proof Kernel Pane */
     .theorem-card {
       padding: 8px 10px;
       margin-bottom: 7px;
@@ -291,27 +240,12 @@
     .theorem-stmt { color: var(--chalk); font-size: 10.5px; margin-top: 3px; opacity: 0.9; }
     .theorem-meta { color: var(--muted); font-size: 10px; margin-top: 4px; }
 
-    .probes {
-      margin-top: 10px;
-      padding-top: 10px;
-      border-top: 1px solid var(--hairline);
-    }
+    .probes { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--hairline); }
     .probes-title { font-size: 10px; color: var(--slate); text-transform: uppercase; letter-spacing: 0.06em; margin-bottom: 6px; }
     .probes-btns { display: flex; gap: 6px; flex-wrap: wrap; }
 
-    /* Bottom live execution tape */
-    .tape-pane {
-      display: flex;
-      flex-direction: column;
-      min-height: 0;
-      background: var(--obsidian-floor);
-    }
-    .tape-list {
-      flex: 1;
-      overflow-y: auto;
-      padding: 6px 14px;
-      font-variant-numeric: tabular-nums;
-    }
+    .tape-pane { display: flex; flex-direction: column; min-height: 0; background: var(--obsidian-floor); }
+    .tape-list { flex: 1; overflow-y: auto; padding: 6px 14px; font-variant-numeric: tabular-nums; }
     .tape-row {
       display: grid;
       grid-template-columns: 74px 66px 102px 1fr 72px 72px 110px;
@@ -321,13 +255,7 @@
       font-size: 11px;
       align-items: center;
     }
-    .badge {
-      display: inline-block;
-      padding: 1px 5px;
-      font-size: 10px;
-      font-weight: 600;
-      text-align: center;
-    }
+    .badge { display: inline-block; padding: 1px 5px; font-size: 10px; font-weight: 600; text-align: center; }
     .badge.ER { background: var(--er-wash); color: var(--er-cyan); }
     .badge.BASE { background: var(--proof-wash); color: var(--proof-amber); }
     .badge.REJECT { background: var(--ask-wash); color: var(--ask-vermilion); }
@@ -351,7 +279,7 @@
         <span class="tag">Lean 4 (lean-svm) sBPF v3 + MagicBlock Ephemeral Rollups</span>
       </div>
       <div class="pills">
-        <span class="pill amber" id="pill-elf">19,144 B · 0 HEAP · 0 SORRY</span>
+        <span class="pill amber">19,144 B · 0 HEAP · 0 SORRY</span>
         <span class="pill cyan" id="pill-phase">IDLE</span>
         <span class="pill" id="pill-prog">GF5cfo...Znya</span>
       </div>
@@ -361,7 +289,7 @@
       <div class="inv-group">
         <div class="inv-item">
           <span class="inv-label">Conservation</span>
-          <span class="inv-val ok" id="inv-status">PROVED &amp; HOLDING</span>
+          <span class="inv-val ok" id="inv-status">PROVED (16 THEOREMS)</span>
         </div>
         <div class="inv-item">
           <span class="inv-label">Σ Base</span>
@@ -385,7 +313,6 @@
     </div>
 
     <main class="floor">
-      <!-- Left: Live Orderbook Ladder -->
       <section class="pane">
         <div class="pane-head">
           <span class="pane-title">Orderbook Ladder (SOL / USDC)</span>
@@ -410,7 +337,6 @@
         </div>
       </section>
 
-      <!-- Center: Execution Controls, Telemetry & Trader Ledger -->
       <section class="pane">
         <div class="pane-head">
           <span class="pane-title">MagicBlock ER Execution &amp; Ledger</span>
@@ -420,15 +346,20 @@
           <div id="err-box" class="err-banner" style="display:none"></div>
 
           <div class="controls">
-            <button class="primary" id="btn-init" onclick="post('/api/init')">1. Init &amp; Delegate to ER</button>
-            <button class="go" id="btn-bot" onclick="toggleBot()" disabled>2. Start Live Matching Bot</button>
-            <button class="warn" id="btn-commit" onclick="post('/api/commit')" disabled>3. Commit to Base</button>
-            <button class="danger" id="btn-settle" onclick="post('/api/settle')" disabled>4. Undelegate &amp; Settle</button>
+            <select id="sel-region" title="MagicBlock ER Region">
+              <option value="asia">ER: Asia (10ms)</option>
+              <option value="eu">ER: Europe (10ms)</option>
+              <option value="us">ER: US (10ms)</option>
+            </select>
+            <button class="primary" id="btn-init">1. Init &amp; Delegate to ER</button>
+            <button class="go" id="btn-bot" disabled>2. Start Live Matching Bot</button>
+            <button class="warn" id="btn-commit" disabled>3. Commit to Base</button>
+            <button class="danger" id="btn-settle" disabled>4. Undelegate &amp; Settle</button>
           </div>
 
           <div class="metrics-grid">
             <div class="metric">
-              <div class="k">ER p50 Latency</div>
+              <div class="k">Browser-to-ER p50</div>
               <div class="v" id="m-p50">—</div>
               <div class="sub" id="m-min">min —</div>
             </div>
@@ -461,7 +392,7 @@
               </tr>
             </thead>
             <tbody id="traders-body">
-              <tr><td colspan="5" style="color:var(--muted);padding:12px 6px">Click "1. Init &amp; Delegate to ER" to deploy a fresh Market PDA and delegate it to MagicBlock ER.</td></tr>
+              <tr><td colspan="5" style="color:var(--muted);padding:12px 6px">Pick your closest ER region and click "1. Init &amp; Delegate to ER" to create a live Market PDA on Devnet.</td></tr>
             </tbody>
           </table>
 
@@ -469,13 +400,12 @@
             <span class="inv-label">Manual Taker Order</span>
             <input id="in-px" type="number" value="103" min="1" placeholder="Price" />
             <input id="in-qty" type="number" value="25" min="1" placeholder="Qty" />
-            <button class="go" id="btn-buy" onclick="manualOrder(0)" disabled>Buy Limit</button>
-            <button class="danger" id="btn-sell" onclick="manualOrder(1)" disabled>Sell Limit</button>
+            <button class="go" id="btn-buy" disabled>Buy Limit</button>
+            <button class="danger" id="btn-sell" disabled>Sell Limit</button>
           </div>
         </div>
       </section>
 
-      <!-- Right: Lean 4 Kernel Proofs & Adversarial Probes -->
       <section class="pane">
         <div class="pane-head">
           <span class="pane-title">Lean 4 Formal Proofs (16 Theorems)</span>
@@ -506,16 +436,15 @@
           <div class="probes">
             <div class="probes-title">Live Adversarial Probes (Hit ER Directly)</div>
             <div class="probes-btns">
-              <button class="danger" id="p-ovf" onclick="probe('overflow')" disabled>Try u64 Overflow</button>
-              <button class="danger" id="p-zero" onclick="probe('zero_price')" disabled>Try Price = 0</button>
-              <button class="danger" id="p-auth" onclick="probe('unauth_cancel')" disabled>Try Steal Cancel</button>
+              <button class="danger" id="p-ovf" disabled>Try u64 Overflow</button>
+              <button class="danger" id="p-zero" disabled>Try Price = 0</button>
+              <button class="danger" id="p-auth" disabled>Try Steal Cancel</button>
             </div>
           </div>
         </div>
       </section>
     </main>
 
-    <!-- Bottom: Live Execution Tape -->
     <section class="tape-pane">
       <div class="pane-head">
         <span class="pane-title">Live Solana Base / MagicBlock ER Execution Tape</span>
@@ -525,178 +454,6 @@
     </section>
   </div>
 
-  <script>
-    let currentState = null;
-
-    async function post(path, body) {
-      await fetch(path, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: body ? JSON.stringify(body) : undefined,
-      });
-    }
-
-    function toggleBot() {
-      if (!currentState) return;
-      post(currentState.botRunning ? "/api/bot/stop" : "/api/bot/start");
-    }
-
-    function manualOrder(side) {
-      const price = Number(document.getElementById("in-px").value);
-      const qty = Number(document.getElementById("in-qty").value);
-      post("/api/order", { side, price, qty });
-    }
-
-    function probe(kind) {
-      post("/api/probe", { kind });
-    }
-
-    function fmtNum(s) {
-      return Number(s).toLocaleString();
-    }
-
-    function render(s) {
-      currentState = s;
-      const live = s.phase === "ER_LIVE";
-      const busy = s.phase === "INITING" || s.phase === "DELEGATING" || s.phase === "SETTLING";
-
-      document.getElementById("pill-phase").textContent = s.phase;
-      document.getElementById("pill-phase").className =
-        "pill " + (live ? "green" : s.phase === "SETTLED" ? "amber" : "cyan");
-      document.getElementById("pill-prog").textContent =
-        s.programId.slice(0, 6) + "..." + s.programId.slice(-4);
-      document.getElementById("market-pda-label").textContent = s.marketPda
-        ? "Market " + s.marketPda.slice(0, 8) + "..." + s.marketPda.slice(-6)
-        : "No Market PDA";
-
-      document.getElementById("inv-base").textContent =
-        `${fmtNum(s.currentBase)} / ${fmtNum(s.initialBase)}`;
-      document.getElementById("inv-quote").textContent =
-        `${fmtNum(s.currentQuote)} / ${fmtNum(s.initialQuote)}`;
-      document.getElementById("inv-status").textContent = s.market
-        ? (s.conservationOk ? "PROVED & HOLDING (0 DRIFT)" : "VIOLATION")
-        : "PROVED (16 THEOREMS)";
-      document.getElementById("inv-er").textContent = s.erFqdn
-        ? s.erFqdn.replace("https://", "").replace("/", "") + " (10ms)"
-        : "not delegated";
-      document.getElementById("inv-owner").textContent = s.baseOwner
-        ? (s.baseOwner.startsWith("DELeGG") ? "DelegationProgram (locked)" : "LeanCLOB (settled)")
-        : "—";
-
-      const errBox = document.getElementById("err-box");
-      if (s.error) {
-        errBox.style.display = "block";
-        errBox.textContent = s.error;
-      } else {
-        errBox.style.display = "none";
-      }
-
-      document.getElementById("btn-init").disabled = busy;
-      document.getElementById("btn-bot").disabled = !live;
-      document.getElementById("btn-bot").textContent = s.botRunning
-        ? "2. Stop Live Matching Bot"
-        : "2. Start Live Matching Bot";
-      document.getElementById("btn-commit").disabled = !live;
-      document.getElementById("btn-settle").disabled = !live;
-      document.getElementById("btn-buy").disabled = !live;
-      document.getElementById("btn-sell").disabled = !live;
-      document.getElementById("p-ovf").disabled = !live;
-      document.getElementById("p-zero").disabled = !live;
-      document.getElementById("p-auth").disabled = !live;
-
-      document.getElementById("m-p50").textContent = s.stats.txCount ? `${s.stats.p50Ms} ms` : "—";
-      document.getElementById("m-min").textContent = s.stats.txCount ? `min ${s.stats.minMs} ms` : "min —";
-      document.getElementById("m-cu").textContent = s.stats.avgCu ? `${s.stats.avgCu} CU` : "—";
-      document.getElementById("m-txs").textContent = String(s.stats.txCount);
-
-      if (s.market) {
-        const m = s.market;
-        document.getElementById("book-seq").textContent = `SEQ ${m.seq}`;
-        document.getElementById("m-trades").textContent = m.totalTrades;
-        document.getElementById("m-vol").textContent = `vol ${fmtNum(m.totalBaseVol)} base`;
-        document.getElementById("last-price").textContent =
-          m.lastPrice !== "0" ? `$${m.lastPrice} (${m.lastQty})` : "—";
-
-        const bestAsk = m.asks[0] ? Number(m.asks[0].price) : null;
-        const bestBid = m.bids[0] ? Number(m.bids[0].price) : null;
-        document.getElementById("spread-val").textContent =
-          bestAsk !== null && bestBid !== null ? `$${bestAsk - bestBid}` : "—";
-
-        const maxQty = Math.max(
-          1,
-          ...m.asks.map((o) => Number(o.remaining)),
-          ...m.bids.map((o) => Number(o.remaining)),
-        );
-
-        const asksRev = [...m.asks].slice(0, 7).reverse();
-        document.getElementById("asks-list").innerHTML = asksRev.length
-          ? asksRev
-              .map(
-                (o) => `
-              <div class="book-row ask">
-                <div class="depth" style="width:${Math.min(100, (Number(o.remaining) / maxQty) * 100)}%"></div>
-                <span class="oid">#${o.orderId}</span>
-                <span class="px">${o.price}</span>
-                <span class="qty">${o.remaining}</span>
-                <span class="trd">${o.traderLabel}</span>
-              </div>`,
-              )
-              .join("")
-          : `<div style="color:var(--muted);padding:8px 6px">No resting asks</div>`;
-
-        const bidsTop = m.bids.slice(0, 7);
-        document.getElementById("bids-list").innerHTML = bidsTop.length
-          ? bidsTop
-              .map(
-                (o) => `
-              <div class="book-row bid">
-                <div class="depth" style="width:${Math.min(100, (Number(o.remaining) / maxQty) * 100)}%"></div>
-                <span class="oid">#${o.orderId}</span>
-                <span class="px">${o.price}</span>
-                <span class="qty">${o.remaining}</span>
-                <span class="trd">${o.traderLabel}</span>
-              </div>`,
-              )
-              .join("")
-          : `<div style="color:var(--muted);padding:8px 6px">No resting bids</div>`;
-
-        document.getElementById("traders-body").innerHTML = m.traders
-          .map(
-            (t) => `
-            <tr>
-              <td><strong>${t.label}</strong> <span style="color:var(--muted)">${t.owner.slice(0, 4)}..${t.owner.slice(-4)}</span></td>
-              <td class="num">${fmtNum(t.baseFree)}</td>
-              <td class="num" style="color:var(--slate)">${fmtNum(t.baseLocked)}</td>
-              <td class="num">${fmtNum(t.quoteFree)}</td>
-              <td class="num" style="color:var(--slate)">${fmtNum(t.quoteLocked)}</td>
-            </tr>`,
-          )
-          .join("");
-      }
-
-      document.getElementById("tape-count").textContent = `${s.tape.length} events`;
-      document.getElementById("tape-list").innerHTML = s.tape
-        .map((e) => {
-          const t = new Date(e.ts).toTimeString().slice(0, 8);
-          const sigHtml = e.sig
-            ? `<a class="sig-link" target="_blank" href="https://solscan.io/tx/${e.sig}?cluster=devnet">${e.sig.slice(0, 12)}...</a>`
-            : `<span class="sig-link">—</span>`;
-          return `
-            <div class="tape-row">
-              <span style="color:var(--muted)">${t}</span>
-              <span class="badge ${e.layer}">${e.layer}</span>
-              <span style="font-weight:600">${e.action}</span>
-              <span style="color:var(--chalk);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${e.detail}</span>
-              <span style="text-align:right;color:var(--er-cyan)">${e.ms ? e.ms + " ms" : "—"}</span>
-              <span style="text-align:right;color:var(--slate)">${e.cu ? e.cu + " CU" : "—"}</span>
-              ${sigHtml}
-            </div>`;
-        })
-        .join("");
-    }
-
-    const es = new EventSource("/events");
-    es.onmessage = (ev) => render(JSON.parse(ev.data));
-  </script>
+  <script type="module" src="/src/main.ts"></script>
 </body>
 </html>

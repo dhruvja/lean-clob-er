@@ -96,7 +96,7 @@ export function deriveDelegationMetadataPda(market: PublicKey): [PublicKey, numb
 }
 
 export function decodeMarket(data: Buffer | Uint8Array): MarketState {
-  const buf = Buffer.from(data);
+  const buf = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
   if (buf.length < MARKET_SIZE) {
     throw new Error(`Market buffer too small: ${buf.length} < ${MARKET_SIZE}`);
   }
@@ -262,7 +262,7 @@ export function ixDelegateMarket(
   data.writeUInt8(4, 0);
   if (validator) {
     data.writeUInt8(1, 1);
-    validator.toBuffer().copy(data, 2);
+    data.set(validator.toBytes(), 2);
   } else {
     data.writeUInt8(0, 1);
   }
