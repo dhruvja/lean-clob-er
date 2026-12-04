@@ -4,11 +4,13 @@ import {
   BASE_RPC_URL,
   DELEGATION_PROGRAM_ID,
   ER_VALIDATORS,
+  MARKET_SIZE,
   PROGRAM_ID,
   ROUTER_RPC_URL,
   SIDE_ASK,
   SIDE_BID,
   type MarketState,
+  decodeMarket,
   deriveMarketPda,
   fetchMarket,
   getDelegationStatus,
@@ -70,6 +72,10 @@ let marketBump = 0;
 let erConn: Connection | null = null;
 let erBlockhash = "";
 let erBlockhashAt = 0;
+let erAccountSubId: number | null = null;
+let erBlockhashTimer: ReturnType<typeof setInterval> | null = null;
+let sessionEpoch = 0;
+let userPickedRegion = false;
 let botTimer: ReturnType<typeof setTimeout> | null = null;
 let botEpoch = 0;
 let erTxNonce = 0;
@@ -78,6 +84,30 @@ let botStep = 0;
 let midPrice = 100;
 let latencies: number[] = [];
 let cus: number[] = [];
+
+const B58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+function encodeBase58(bytes: ArrayLike<number>): string {
+  let zeros = 0;
+  while (zeros < bytes.length && bytes[zeros] === 0) zeros++;
+  const digits = [0];
+  for (let i = zeros; i < bytes.length; i++) {
+    let carry = bytes[i] ?? 0;
+    for (let j = 0; j < digits.length; j++) {
+      carry += (digits[j] ?? 0) << 8;
+      digits[j] = carry % 58;
+      carry = (carry / 58) | 0;
+    }
+    while (carry > 0) {
+      digits.push(carry % 58);
+      carry = (carry / 58) | 0;
+    }
+  }
+  let out = "1".repeat(zeros);
+  for (let i = digits.length - 1; i >= 0; i--) {
+    out += B58_ALPHABET[digits[i] ?? 0] ?? "";
+  }
+  return out;
+}
 
 const state: UiState = {
   phase: "IDLE",
@@ -102,10 +132,48 @@ function fmtNum(v: bigint | number | string): string {
   return Number(v).toLocaleString();
 }
 
-function pushTape(ev: Omit<TapeEvent, "id" | "ts">) {
-  state.tape.unshift({ ...ev, id: ++eventCounter, ts: Date.now() });
+function pushTape(ev: Omit<TapeEvent, "id" | "ts">): number {
+  const id = ++eventCounter;
+  state.tape.unshift({ ...ev, id, ts: Date.now() });
   if (state.tape.length > 40) state.tape.length = 40;
   render();
+  return id;
+}
+
+function recordCuAsync(sig: string, tapeId: number, epoch: number) {
+  const conn = erConn;
+  if (!conn) return;
+  conn
+    .getTransaction(sig, { commitment: "confirmed", maxSupportedTransactionVersion: 0 })
+    .then((details) => {
+      if (epoch !== sessionEpoch) return;
+      const cu = details?.meta?.computeUnitsConsumed;
+      if (cu === undefined) return;
+      cus.push(cu);
+      if (cus.length > 100) cus.shift();
+      state.stats = {
+        ...state.stats,
+        avgCu: Math.round(cus.reduce((a, b) => a + b, 0) / cus.length),
+      };
+      const row = state.tape.find((e) => e.id === tapeId);
+      if (row) row.cu = cu;
+      render();
+    })
+    .catch(() => {
+      // optional CU telemetry
+    });
+}
+
+function cleanupErSession() {
+  if (erBlockhashTimer) {
+    clearInterval(erBlockhashTimer);
+    erBlockhashTimer = null;
+  }
+  if (erConn && erAccountSubId !== null) {
+    const subId = erAccountSubId;
+    erAccountSubId = null;
+    erConn.removeAccountChangeListener(subId).catch(() => {});
+  }
 }
 
 function updateStats(ms: number, cu?: number) {
@@ -158,8 +226,9 @@ async function getFreshErBlockhash(): Promise<string> {
   return erBlockhash;
 }
 
-async function sendErTx(tx: Transaction, signers: Keypair[]): Promise<{ sig: string; ms: number; cu?: number }> {
+async function sendErTx(tx: Transaction, signers: Keypair[]): Promise<{ sig: string; ms: number }> {
   if (!erConn) throw new Error("ER not connected");
+  const conn = erConn;
   const payer = signers[0];
   if (!payer) throw new Error("Missing signer");
   const bh = await getFreshErBlockhash();
@@ -171,25 +240,94 @@ async function sendErTx(tx: Transaction, signers: Keypair[]): Promise<{ sig: str
   uniqueTx.feePayer = payer.publicKey;
   uniqueTx.recentBlockhash = bh;
   uniqueTx.sign(...signers);
+  const sigBytes = uniqueTx.signature;
+  if (!sigBytes) throw new Error("Failed to sign ER transaction");
+  const preSig = encodeBase58(sigBytes);
   const raw = uniqueTx.serialize();
+
+  // Pre-subscribe on the persistent warm WebSocket BEFORE sending HTTP POST so send & confirm overlap into 1 RTT
   const t0 = performance.now();
-  const sig = await erConn.sendRawTransaction(raw, { skipPreflight: true });
-  const conf = await erConn.confirmTransaction(sig, "confirmed");
-  const ms = performance.now() - t0;
-  if (conf.value.err !== null) {
-    throw new Error(`ER tx failed: ${JSON.stringify(conf.value.err)}`);
-  }
-  let cu: number | undefined;
+  let subId: number | null = null;
+  let settled = false;
+  let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+  let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const cleanup = () => {
+    settled = true;
+    if (fallbackTimer) {
+      clearTimeout(fallbackTimer);
+      fallbackTimer = null;
+    }
+    if (timeoutTimer) {
+      clearTimeout(timeoutTimer);
+      timeoutTimer = null;
+    }
+    if (subId !== null) {
+      const id = subId;
+      subId = null;
+      conn.removeSignatureListener(id).catch(() => {});
+    }
+  };
+
+  const confirmedPromise = new Promise<void>((resolve, reject) => {
+    subId = conn.onSignature(
+      preSig,
+      (res) => {
+        if (settled) return;
+        cleanup();
+        if (res.err !== null) {
+          reject(new Error(`ER tx failed: ${JSON.stringify(res.err)}`));
+        } else {
+          resolve();
+        }
+      },
+      "confirmed",
+    );
+
+    // Fallback status poll if WS notification is missed during a transient reconnect
+    const pollFallback = async () => {
+      if (settled) return;
+      try {
+        const st = await conn.getSignatureStatus(preSig);
+        if (settled) return;
+        const val = st.value;
+        if (val) {
+          if (val.err !== null) {
+            cleanup();
+            reject(new Error(`ER tx failed: ${JSON.stringify(val.err)}`));
+            return;
+          }
+          if (val.confirmationStatus === "confirmed" || val.confirmationStatus === "finalized") {
+            cleanup();
+            resolve();
+            return;
+          }
+        }
+      } catch {
+        // ignore transient poll error until overall timeout
+      }
+      if (!settled) {
+        fallbackTimer = setTimeout(pollFallback, 500);
+      }
+    };
+    fallbackTimer = setTimeout(pollFallback, 2_000);
+
+    timeoutTimer = setTimeout(() => {
+      if (settled) return;
+      cleanup();
+      reject(new Error(`ER confirmation timeout for ${preSig.slice(0, 12)}...`));
+    }, 15_000);
+  });
+
   try {
-    const details = await erConn.getTransaction(sig, {
-      commitment: "confirmed",
-      maxSupportedTransactionVersion: 0,
-    });
-    cu = details?.meta?.computeUnitsConsumed;
-  } catch {
-    // optional CU telemetry
+    const sendPromise = conn.sendRawTransaction(raw, { skipPreflight: true });
+    const [sentSig] = await Promise.all([sendPromise, confirmedPromise]);
+    const ms = performance.now() - t0;
+    return { sig: sentSig, ms };
+  } catch (e) {
+    cleanup();
+    throw e;
   }
-  return { sig, ms, cu };
 }
 
 async function fundEphemeralAuthority(pubkey: PublicKey): Promise<{ sig?: string; source?: string }> {
@@ -210,6 +348,8 @@ async function initAndDelegate() {
     return;
   }
   stopBot();
+  cleanupErSession();
+  const epoch = ++sessionEpoch;
   state.error = null;
   state.phase = "INITING";
   state.tape = [];
@@ -239,37 +379,24 @@ async function initAndDelegate() {
       sig: fundRes.sig,
     });
 
-    const tInit = performance.now();
-    const initTx = new Transaction()
-      .add(ixInitMarket(authority.publicKey, marketPda, marketBump))
-      .add(ixRegisterDeposit(authority.publicKey, marketPda, makerA.publicKey, 1_000n, 500_000n))
-      .add(ixRegisterDeposit(authority.publicKey, marketPda, makerB.publicKey, 1_000n, 500_000n))
-      .add(ixRegisterDeposit(authority.publicKey, marketPda, taker.publicKey, 500n, 1_000_000n));
-    const initSig = await sendBaseTx(initTx, [authority]);
-    applyMarket(await fetchMarket(baseConn, marketPda));
-    state.baseOwner = PROGRAM_ID.toBase58();
-    pushTape({
-      layer: "BASE",
-      action: "INIT_MARKET",
-      detail: "Created canonical 1,280B Market PDA + 3 traders (2,500 BASE / 2,000,000 QUOTE)",
-      ms: Number((performance.now() - tInit).toFixed(0)),
-      sig: initSig,
-    });
-
     state.phase = "DELEGATING";
     render();
     const validator = ER_VALIDATORS[state.region];
-    const tDel = performance.now();
-    const delTx = new Transaction().add(
-      ixDelegateMarket(authority.publicKey, marketPda, validator.identity),
-    );
-    const delSig = await sendBaseTx(delTx, [authority]);
+    const tInitDel = performance.now();
+    const initAndDelTx = new Transaction()
+      .add(ixInitMarket(authority.publicKey, marketPda, marketBump))
+      .add(ixRegisterDeposit(authority.publicKey, marketPda, makerA.publicKey, 1_000n, 500_000n))
+      .add(ixRegisterDeposit(authority.publicKey, marketPda, makerB.publicKey, 1_000n, 500_000n))
+      .add(ixRegisterDeposit(authority.publicKey, marketPda, taker.publicKey, 500n, 1_000_000n))
+      .add(ixDelegateMarket(authority.publicKey, marketPda, validator.identity));
+    const initDelSig = await sendBaseTx(initAndDelTx, [authority]);
+    state.baseOwner = DELEGATION_PROGRAM_ID.toBase58();
     pushTape({
       layer: "BASE",
-      action: "DELEGATE",
-      detail: `Delegated Market PDA -> ${state.region.toUpperCase()} ER (${validator.identity.toBase58().slice(0, 10)}...)`,
-      ms: Number((performance.now() - tDel).toFixed(0)),
-      sig: delSig,
+      action: "INIT_DELEGATE",
+      detail: `Atomic Init + 3 deposits + Delegate -> ${state.region.toUpperCase()} ER (${validator.identity.toBase58().slice(0, 10)}...)`,
+      ms: Number((performance.now() - tInitDel).toFixed(0)),
+      sig: initDelSig,
     });
 
     let resolvedFqdn = "";
@@ -279,7 +406,7 @@ async function initAndDelegate() {
         resolvedFqdn = st.fqdn;
         break;
       }
-      await new Promise((r) => setTimeout(r, 700));
+      await new Promise((r) => setTimeout(r, 400));
     }
     if (!resolvedFqdn) throw new Error("MagicBlock router timeout waiting for delegation");
     if (!isAllowedErFqdn(resolvedFqdn)) {
@@ -287,87 +414,124 @@ async function initAndDelegate() {
     }
 
     state.erFqdn = resolvedFqdn;
-    state.baseOwner = DELEGATION_PROGRAM_ID.toBase58();
     erConn = new Connection(resolvedFqdn, "confirmed");
+
+    // Start persistent account WebSocket immediately so TCP+TLS+WS handshake overlaps with ER readiness polling
+    erAccountSubId = erConn.onAccountChange(
+      marketPda,
+      (accInfo) => {
+        if (epoch !== sessionEpoch || accInfo.data.length < MARKET_SIZE) return;
+        const decoded = decodeMarket(accInfo.data);
+        applyMarket(decoded);
+        if (decoded.lastPrice !== 0n) {
+          midPrice = Math.max(90, Math.min(115, Number(decoded.lastPrice)));
+        }
+        render();
+      },
+      "confirmed",
+    );
 
     for (let i = 0; i < 20; i++) {
       const info = await erConn.getAccountInfo(marketPda, "confirmed");
       if (info?.owner.equals(PROGRAM_ID)) {
-        applyMarket(await fetchMarket(erConn, marketPda));
+        applyMarket(decodeMarket(info.data));
         break;
       }
-      await new Promise((r) => setTimeout(r, 400));
+      await new Promise((r) => setTimeout(r, 300));
     }
 
     erBlockhash = (await erConn.getLatestBlockhash("confirmed")).blockhash;
     erBlockhashAt = Date.now();
+    // Refresh ER blockhash in the background every 15s so transactions never stall waiting for getLatestBlockhash
+    erBlockhashTimer = setInterval(() => {
+      if (epoch !== sessionEpoch || !erConn) return;
+      erConn
+        .getLatestBlockhash("confirmed")
+        .then(({ blockhash }) => {
+          if (epoch !== sessionEpoch) return;
+          erBlockhash = blockhash;
+          erBlockhashAt = Date.now();
+        })
+        .catch(() => {});
+    }, 15_000);
+
     state.phase = "ER_LIVE";
     pushTape({
       layer: "ER",
       action: "ER_READY",
-      detail: `Router resolved ${resolvedFqdn} — Base=DelegationProgram, ER=LeanCLOB`,
+      detail: `Router resolved ${resolvedFqdn} — persistent WS active, Base=DelegationProgram, ER=LeanCLOB`,
       ms: 0,
     });
     render();
 
-    await seedInitialBook();
+    await seedInitialBook(epoch);
   } catch (e) {
+    cleanupErSession();
     state.error = (e as Error).message;
     state.phase = "IDLE";
     render();
   }
 }
 
-async function seedInitialBook() {
+async function seedInitialBook(epoch: number) {
   if (!erConn || !marketPda || !makerA || !makerB) return;
+  const pda = marketPda;
   const seedOrders: Array<[Keypair, string, number, bigint, bigint]> = [
     [makerA, "Maker A", SIDE_ASK, 102n, 40n],
     [makerB, "Maker B", SIDE_ASK, 104n, 60n],
     [makerA, "Maker A", SIDE_BID, 99n, 45n],
     [makerB, "Maker B", SIDE_BID, 97n, 55n],
   ];
-  for (const [kp, label, side, price, qty] of seedOrders) {
-    const res = await sendErTx(
-      new Transaction().add(ixPlaceOrder(kp.publicKey, marketPda, side, price, qty)),
-      [kp],
-    );
-    updateStats(res.ms, res.cu);
-    applyMarket(await fetchMarket(erConn, marketPda));
-    pushTape({
-      layer: "ER",
-      action: side === SIDE_BID ? "BID" : "ASK",
-      detail: `${label} ${side === SIDE_BID ? "BUY" : "SELL"} ${qty} @ ${price}`,
-      ms: Number(res.ms.toFixed(1)),
-      cu: res.cu,
-      sig: res.sig,
-    });
-  }
+  await Promise.all(
+    seedOrders.map(async ([kp, label, side, price, qty]) => {
+      const res = await sendErTx(
+        new Transaction().add(ixPlaceOrder(kp.publicKey, pda, side, price, qty)),
+        [kp],
+      );
+      if (epoch !== sessionEpoch) return;
+      updateStats(res.ms);
+      const tapeId = pushTape({
+        layer: "ER",
+        action: side === SIDE_BID ? "BID" : "ASK",
+        detail: `${label} ${side === SIDE_BID ? "BUY" : "SELL"} ${qty} @ ${price}`,
+        ms: Number(res.ms.toFixed(1)),
+        sig: res.sig,
+      });
+      recordCuAsync(res.sig, tapeId, epoch);
+    }),
+  );
 }
 
 async function runBotTick(epoch: number) {
+  const sEpoch = sessionEpoch;
   if (epoch !== botEpoch || !state.botRunning || state.phase !== "ER_LIVE" || !erConn || !marketPda || !makerA || !makerB || !taker) {
     return;
   }
   try {
-    const m = await fetchMarket(erConn, marketPda);
+    const m = state.market ?? (await fetchMarket(erConn, marketPda));
     const step = botStep++;
-    if (m.orders.length >= 10) {
-      const oldest = m.orders.reduce((a, b) => (a.orderId < b.orderId ? a : b));
+    const makerAOrders = m.orders.filter((o) => o.traderIdx === 0);
+    const makerBOrders = m.orders.filter((o) => o.traderIdx === 1);
+    const needCancel = m.orders.length >= 10 || makerAOrders.length >= 5 || makerBOrders.length >= 5;
+
+    if (needCancel && m.orders.length > 0) {
+      const pool =
+        makerAOrders.length >= 5 ? makerAOrders : makerBOrders.length >= 5 ? makerBOrders : m.orders;
+      const oldest = pool.reduce((a, b) => (a.orderId < b.orderId ? a : b));
       const kp = oldest.traderIdx === 0 ? makerA : oldest.traderIdx === 1 ? makerB : taker;
       const res = await sendErTx(
         new Transaction().add(ixCancelOrder(kp.publicKey, marketPda, oldest.orderId)),
         [kp],
       );
-      updateStats(res.ms, res.cu);
-      applyMarket(await fetchMarket(erConn, marketPda));
-      pushTape({
+      updateStats(res.ms);
+      const tapeId = pushTape({
         layer: "ER",
         action: "CANCEL",
         detail: `${TRADER_LABELS[oldest.traderIdx] ?? "Trader"} cancelled #${oldest.orderId} (${oldest.remaining}@${oldest.price})`,
         ms: Number(res.ms.toFixed(1)),
-        cu: res.cu,
         sig: res.sig,
       });
+      recordCuAsync(res.sig, tapeId, sEpoch);
     } else if (step % 3 === 2) {
       const asks = m.orders.filter((o) => o.side === SIDE_ASK).sort((a, b) => Number(a.price - b.price));
       const bids = m.orders.filter((o) => o.side === SIDE_BID).sort((a, b) => Number(b.price - a.price));
@@ -381,18 +545,16 @@ async function runBotTick(epoch: number) {
           new Transaction().add(ixPlaceOrder(taker.publicKey, marketPda, SIDE_BID, sweepPrice, qty)),
           [taker],
         );
-        updateStats(res.ms, res.cu);
-        const m2 = await fetchMarket(erConn, marketPda);
-        applyMarket(m2);
-        midPrice = Math.max(90, Math.min(115, Number(m2.lastPrice || BigInt(midPrice))));
-        pushTape({
+        updateStats(res.ms);
+        const fillPx = state.market?.lastPrice || bestAsk.price;
+        const tapeId = pushTape({
           layer: "ER",
           action: "MATCH_BID",
-          detail: `Taker BUY ${qty} @ lim ${sweepPrice} -> filled @ ${m2.lastPrice} (price improved)`,
+          detail: `Taker BUY ${qty} @ lim ${sweepPrice} -> filled @ ${fillPx} (price improved)`,
           ms: Number(res.ms.toFixed(1)),
-          cu: res.cu,
           sig: res.sig,
         });
+        recordCuAsync(res.sig, tapeId, sEpoch);
       } else if (bestBid) {
         const sweepPrice = bestBid.price > 2n ? bestBid.price - 2n : 1n;
         const qty = BigInt(10 + ((step * 5) % 25));
@@ -400,18 +562,16 @@ async function runBotTick(epoch: number) {
           new Transaction().add(ixPlaceOrder(taker.publicKey, marketPda, SIDE_ASK, sweepPrice, qty)),
           [taker],
         );
-        updateStats(res.ms, res.cu);
-        const m2 = await fetchMarket(erConn, marketPda);
-        applyMarket(m2);
-        midPrice = Math.max(90, Math.min(115, Number(m2.lastPrice || BigInt(midPrice))));
-        pushTape({
+        updateStats(res.ms);
+        const fillPx = state.market?.lastPrice || bestBid.price;
+        const tapeId = pushTape({
           layer: "ER",
           action: "MATCH_ASK",
-          detail: `Taker SELL ${qty} @ lim ${sweepPrice} -> filled @ ${m2.lastPrice}`,
+          detail: `Taker SELL ${qty} @ lim ${sweepPrice} -> filled @ ${fillPx}`,
           ms: Number(res.ms.toFixed(1)),
-          cu: res.cu,
           sig: res.sig,
         });
+        recordCuAsync(res.sig, tapeId, sEpoch);
       }
     } else {
       const isMakerA = step % 2 === 0;
@@ -425,16 +585,15 @@ async function runBotTick(epoch: number) {
         new Transaction().add(ixPlaceOrder(kp.publicKey, marketPda, side, price, qty)),
         [kp],
       );
-      updateStats(res.ms, res.cu);
-      applyMarket(await fetchMarket(erConn, marketPda));
-      pushTape({
+      updateStats(res.ms);
+      const tapeId = pushTape({
         layer: "ER",
         action: side === SIDE_BID ? "BID" : "ASK",
         detail: `${label} ${side === SIDE_BID ? "BUY" : "SELL"} ${qty} @ ${price}`,
         ms: Number(res.ms.toFixed(1)),
-        cu: res.cu,
         sig: res.sig,
       });
+      recordCuAsync(res.sig, tapeId, sEpoch);
     }
   } catch (e) {
     state.error = (e as Error).message;
@@ -466,6 +625,7 @@ function stopBot() {
 
 async function placeManualOrder(side: number) {
   if (state.phase !== "ER_LIVE" || !erConn || !marketPda || !taker) return;
+  const sEpoch = sessionEpoch;
   const pxEl = document.getElementById("in-px") as HTMLInputElement;
   const qtyEl = document.getElementById("in-qty") as HTMLInputElement;
   const price = BigInt(Math.max(1, Math.floor(Number(pxEl.value) || 100)));
@@ -475,16 +635,15 @@ async function placeManualOrder(side: number) {
       new Transaction().add(ixPlaceOrder(taker.publicKey, marketPda, side, price, qty)),
       [taker],
     );
-    updateStats(res.ms, res.cu);
-    applyMarket(await fetchMarket(erConn, marketPda));
-    pushTape({
+    updateStats(res.ms);
+    const tapeId = pushTape({
       layer: "ER",
       action: side === SIDE_BID ? "USER_BID" : "USER_ASK",
       detail: `Manual ${side === SIDE_BID ? "BUY" : "SELL"} ${qty} @ ${price}`,
       ms: Number(res.ms.toFixed(1)),
-      cu: res.cu,
       sig: res.sig,
     });
+    recordCuAsync(res.sig, tapeId, sEpoch);
   } catch (e) {
     state.error = (e as Error).message;
     render();
@@ -539,19 +698,20 @@ async function runAdversarialProbe(kind: string) {
 
 async function commitCheckpoint() {
   if (state.phase !== "ER_LIVE" || !erConn || !marketPda || !authority) return;
+  const sEpoch = sessionEpoch;
   try {
     const res = await sendErTx(
       new Transaction().add(ixCommitMarket(authority.publicKey, marketPda)),
       [authority],
     );
-    pushTape({
+    const tapeId = pushTape({
       layer: "BASE",
       action: "COMMIT",
       detail: "Scheduled authority-gated ScheduleIntentBundle Commit -> checkpointing to Solana Devnet",
       ms: Number(res.ms.toFixed(1)),
-      cu: res.cu,
       sig: res.sig,
     });
+    recordCuAsync(res.sig, tapeId, sEpoch);
   } catch (e) {
     state.error = (e as Error).message;
     render();
@@ -560,6 +720,7 @@ async function commitCheckpoint() {
 
 async function settleAndUndelegate() {
   if (state.phase !== "ER_LIVE" || !erConn || !marketPda || !authority) return;
+  const sEpoch = sessionEpoch;
   stopBot();
   state.phase = "SETTLING";
   render();
@@ -568,14 +729,15 @@ async function settleAndUndelegate() {
       new Transaction().add(ixCommitAndUndelegate(authority.publicKey, marketPda)),
       [authority],
     );
-    pushTape({
+    const tapeId = pushTape({
       layer: "ER",
       action: "UNDELEGATE",
       detail: "Scheduled CommitAndUndelegate -> waiting for Lean processUndelegation on Base",
       ms: Number(res.ms.toFixed(1)),
-      cu: res.cu,
       sig: res.sig,
     });
+    recordCuAsync(res.sig, tapeId, sEpoch);
+    cleanupErSession();
 
     for (let i = 0; i < 45; i++) {
       const baseInfo = await baseConn.getAccountInfo(marketPda, "confirmed");
@@ -811,7 +973,62 @@ function render() {
   }
 }
 
+const REGION_LABELS: Record<RegionKey, string> = {
+  asia: "ER: Asia (10ms)",
+  eu: "ER: Europe (10ms)",
+  us: "ER: US (10ms)",
+};
+
+async function probeRegionRtt(region: RegionKey): Promise<{ region: RegionKey; rttMs: number } | null> {
+  const url = ER_VALIDATORS[region].fqdn;
+  const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getSlot", params: [] });
+  try {
+    // First request warms TLS/HTTP2; second measures warm single-RTT latency
+    const warm = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body,
+      signal: AbortSignal.timeout(3_000),
+    });
+    if (!warm.ok) return null;
+    const t0 = performance.now();
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body,
+      signal: AbortSignal.timeout(3_000),
+    });
+    if (!res.ok) return null;
+    return { region, rttMs: performance.now() - t0 };
+  } catch {
+    return null;
+  }
+}
+
+async function autoSelectClosestRegion() {
+  const keys: RegionKey[] = ["asia", "eu", "us"];
+  const results = (await Promise.all(keys.map(probeRegionRtt))).filter(
+    (r): r is { region: RegionKey; rttMs: number } => r !== null,
+  );
+  const sel = document.getElementById("sel-region") as HTMLSelectElement | null;
+  if (sel) {
+    for (const r of results) {
+      const opt = Array.from(sel.options).find((o) => o.value === r.region);
+      if (opt) opt.textContent = `${REGION_LABELS[r.region]} · ${Math.round(r.rttMs)}ms RTT`;
+    }
+  }
+  if (!userPickedRegion && state.phase === "IDLE" && results.length > 0) {
+    results.sort((a, b) => a.rttMs - b.rttMs);
+    const best = results[0];
+    if (best) {
+      state.region = best.region;
+      if (sel) sel.value = best.region;
+    }
+  }
+}
+
 document.getElementById("sel-region")?.addEventListener("change", (ev) => {
+  userPickedRegion = true;
   state.region = (ev.target as HTMLSelectElement).value as RegionKey;
 });
 document.getElementById("btn-init")?.addEventListener("click", () => initAndDelegate());
@@ -825,3 +1042,4 @@ document.getElementById("p-zero")?.addEventListener("click", () => runAdversaria
 document.getElementById("p-auth")?.addEventListener("click", () => runAdversarialProbe("unauth_commit"));
 
 render();
+autoSelectClosestRegion().catch(() => {});
