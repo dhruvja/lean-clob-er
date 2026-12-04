@@ -1,5 +1,5 @@
 import "./polyfills";
-import { Connection, Keypair, PublicKey, Transaction } from "@solana/web3.js";
+import { ComputeBudgetProgram, Connection, Keypair, PublicKey, Transaction } from "@solana/web3.js";
 import {
   BASE_RPC_URL,
   DELEGATION_PROGRAM_ID,
@@ -12,6 +12,7 @@ import {
   deriveMarketPda,
   fetchMarket,
   getDelegationStatus,
+  isAllowedErFqdn,
   ixCancelOrder,
   ixCommitAndUndelegate,
   ixCommitMarket,
@@ -70,6 +71,8 @@ let erConn: Connection | null = null;
 let erBlockhash = "";
 let erBlockhashAt = 0;
 let botTimer: ReturnType<typeof setTimeout> | null = null;
+let botEpoch = 0;
+let erTxNonce = 0;
 let eventCounter = 0;
 let botStep = 0;
 let midPrice = 100;
@@ -139,7 +142,10 @@ async function sendBaseTx(tx: Transaction, signers: Keypair[]): Promise<string> 
   tx.recentBlockhash = blockhash;
   tx.sign(...signers);
   const sig = await baseConn.sendRawTransaction(tx.serialize(), { skipPreflight: false });
-  await baseConn.confirmTransaction({ signature: sig, blockhash, lastValidBlockHeight }, "confirmed");
+  const conf = await baseConn.confirmTransaction({ signature: sig, blockhash, lastValidBlockHeight }, "confirmed");
+  if (conf.value.err !== null) {
+    throw new Error(`Base tx failed: ${JSON.stringify(conf.value.err)}`);
+  }
   return sig;
 }
 
@@ -157,14 +163,22 @@ async function sendErTx(tx: Transaction, signers: Keypair[]): Promise<{ sig: str
   const payer = signers[0];
   if (!payer) throw new Error("Missing signer");
   const bh = await getFreshErBlockhash();
-  tx.feePayer = payer.publicKey;
-  tx.recentBlockhash = bh;
-  tx.sign(...signers);
-  const raw = tx.serialize();
+  // Unique CU limit per tx prevents signature collision when identical manual orders share a cached blockhash
+  const uniqueTx = new Transaction().add(
+    ComputeBudgetProgram.setComputeUnitLimit({ units: 100_000 + (++erTxNonce % 50_000) }),
+    ...tx.instructions,
+  );
+  uniqueTx.feePayer = payer.publicKey;
+  uniqueTx.recentBlockhash = bh;
+  uniqueTx.sign(...signers);
+  const raw = uniqueTx.serialize();
   const t0 = performance.now();
   const sig = await erConn.sendRawTransaction(raw, { skipPreflight: true });
-  await erConn.confirmTransaction(sig, "confirmed");
+  const conf = await erConn.confirmTransaction(sig, "confirmed");
   const ms = performance.now() - t0;
+  if (conf.value.err !== null) {
+    throw new Error(`ER tx failed: ${JSON.stringify(conf.value.err)}`);
+  }
   let cu: number | undefined;
   try {
     const details = await erConn.getTransaction(sig, {
@@ -192,7 +206,9 @@ async function fundEphemeralAuthority(pubkey: PublicKey): Promise<{ sig?: string
 }
 
 async function initAndDelegate() {
-  if (state.phase === "INITING" || state.phase === "DELEGATING" || state.phase === "SETTLING") return;
+  if (state.phase === "INITING" || state.phase === "DELEGATING" || state.phase === "SETTLING" || state.phase === "ER_LIVE") {
+    return;
+  }
   stopBot();
   state.error = null;
   state.phase = "INITING";
@@ -235,7 +251,7 @@ async function initAndDelegate() {
     pushTape({
       layer: "BASE",
       action: "INIT_MARKET",
-      detail: "Created 1,280B Market PDA + 3 traders (2,500 BASE / 2,000,000 QUOTE)",
+      detail: "Created canonical 1,280B Market PDA + 3 traders (2,500 BASE / 2,000,000 QUOTE)",
       ms: Number((performance.now() - tInit).toFixed(0)),
       sig: initSig,
     });
@@ -266,6 +282,9 @@ async function initAndDelegate() {
       await new Promise((r) => setTimeout(r, 700));
     }
     if (!resolvedFqdn) throw new Error("MagicBlock router timeout waiting for delegation");
+    if (!isAllowedErFqdn(resolvedFqdn)) {
+      throw new Error(`Router returned untrusted ER endpoint: ${resolvedFqdn}`);
+    }
 
     state.erFqdn = resolvedFqdn;
     state.baseOwner = DELEGATION_PROGRAM_ID.toBase58();
@@ -325,14 +344,14 @@ async function seedInitialBook() {
   }
 }
 
-async function runBotTick() {
-  if (!state.botRunning || state.phase !== "ER_LIVE" || !erConn || !marketPda || !makerA || !makerB || !taker) {
+async function runBotTick(epoch: number) {
+  if (epoch !== botEpoch || !state.botRunning || state.phase !== "ER_LIVE" || !erConn || !marketPda || !makerA || !makerB || !taker) {
     return;
   }
   try {
     const m = await fetchMarket(erConn, marketPda);
     const step = botStep++;
-    if (m.orders.length >= 12) {
+    if (m.orders.length >= 10) {
       const oldest = m.orders.reduce((a, b) => (a.orderId < b.orderId ? a : b));
       const kp = oldest.traderIdx === 0 ? makerA : oldest.traderIdx === 1 ? makerB : taker;
       const res = await sendErTx(
@@ -422,19 +441,21 @@ async function runBotTick() {
     render();
   }
 
-  if (state.botRunning) {
-    botTimer = setTimeout(runBotTick, 120);
+  if (epoch === botEpoch && state.botRunning) {
+    botTimer = setTimeout(() => runBotTick(epoch), 120);
   }
 }
 
 function startBot() {
   if (state.phase !== "ER_LIVE" || state.botRunning) return;
+  const epoch = ++botEpoch;
   state.botRunning = true;
   render();
-  runBotTick();
+  runBotTick(epoch);
 }
 
 function stopBot() {
+  botEpoch += 1;
   state.botRunning = false;
   if (botTimer) {
     clearTimeout(botTimer);
@@ -447,8 +468,8 @@ async function placeManualOrder(side: number) {
   if (state.phase !== "ER_LIVE" || !erConn || !marketPda || !taker) return;
   const pxEl = document.getElementById("in-px") as HTMLInputElement;
   const qtyEl = document.getElementById("in-qty") as HTMLInputElement;
-  const price = BigInt(Math.max(1, Number(pxEl.value) || 100));
-  const qty = BigInt(Math.max(1, Number(qtyEl.value) || 10));
+  const price = BigInt(Math.max(1, Math.floor(Number(pxEl.value) || 100)));
+  const qty = BigInt(Math.max(1, Math.floor(Number(qtyEl.value) || 10)));
   try {
     const res = await sendErTx(
       new Transaction().add(ixPlaceOrder(taker.publicKey, marketPda, side, price, qty)),
@@ -475,40 +496,38 @@ async function runAdversarialProbe(kind: string) {
   try {
     const bh = await getFreshErBlockhash();
     let tx: Transaction;
-    let theorem = "";
+    let guardLabel = "";
     let desc = "";
     if (kind === "overflow") {
       tx = new Transaction().add(ixPlaceOrder(taker.publicKey, marketPda, SIDE_BID, 1n << 40n, 1n << 30n));
       tx.feePayer = taker.publicKey;
       tx.recentBlockhash = bh;
       tx.sign(taker);
-      theorem = "checkedMul64 overflow rejection";
+      guardLabel = "proved: placeOrder_rejects_notional_overflow";
       desc = "Attempted price=2^40 * qty=2^30 (u64 overflow)";
     } else if (kind === "zero_price") {
       tx = new Transaction().add(ixPlaceOrder(taker.publicKey, marketPda, SIDE_BID, 0n, 50n));
       tx.feePayer = taker.publicKey;
       tx.recentBlockhash = bh;
       tx.sign(taker);
-      theorem = "placeOrder_rejects_zero_price";
+      guardLabel = "proved: placeOrder_rejects_zero_price";
       desc = "Attempted BUY 50 @ price=0";
     } else {
-      const m = await fetchMarket(erConn, marketPda);
-      const makerOrder = m.orders.find((o) => o.traderIdx === 0) ?? m.orders[0];
-      const oid = makerOrder ? makerOrder.orderId : 1n;
-      tx = new Transaction().add(ixCancelOrder(taker.publicKey, marketPda, oid));
+      tx = new Transaction().add(ixCommitMarket(taker.publicKey, marketPda));
       tx.feePayer = taker.publicKey;
       tx.recentBlockhash = bh;
       tx.sign(taker);
-      theorem = "cancelOrder auth check";
-      desc = `Taker tried cancelling Maker order #${oid}`;
+      guardLabel = "proved: commitMarket_rejects_non_authority";
+      desc = "Non-authority Taker tried calling CommitMarket";
     }
     const t0 = performance.now();
     const sim = await erConn.simulateTransaction(tx);
     const ms = performance.now() - t0;
+    const rejected = sim.value.err !== null;
     pushTape({
       layer: "REJECT",
-      action: "PROVED_REJECT",
-      detail: `${desc} -> ${JSON.stringify(sim.value.err)} (${theorem})`,
+      action: rejected ? "PROVED_REJECT" : "UNEXPECTED_OK",
+      detail: `${desc} -> ${JSON.stringify(sim.value.err)} (${guardLabel})`,
       ms: Number(ms.toFixed(1)),
       cu: sim.value.unitsConsumed,
     });
@@ -528,7 +547,7 @@ async function commitCheckpoint() {
     pushTape({
       layer: "BASE",
       action: "COMMIT",
-      detail: "Scheduled ScheduleIntentBundle Commit -> checkpointing state to Solana Devnet",
+      detail: "Scheduled authority-gated ScheduleIntentBundle Commit -> checkpointing to Solana Devnet",
       ms: Number(res.ms.toFixed(1)),
       cu: res.cu,
       sig: res.sig,
@@ -568,7 +587,7 @@ async function settleAndUndelegate() {
         pushTape({
           layer: "BASE",
           action: "SETTLED",
-          detail: "Lean processUndelegation restored Market PDA on Solana Devnet (100% conserved)",
+          detail: "Lean processUndelegation restored Market PDA on Solana Devnet (sum check OK)",
           ms: 0,
         });
         render();
@@ -576,7 +595,11 @@ async function settleAndUndelegate() {
       }
       await new Promise((r) => setTimeout(r, 1000));
     }
-    throw new Error("Timed out waiting for base undelegation");
+    // Check live base ownership before deciding fallback phase
+    const finalBase = await baseConn.getAccountInfo(marketPda, "confirmed");
+    state.phase = finalBase?.owner.equals(PROGRAM_ID) ? "SETTLED" : "SETTLING";
+    state.error = "Timed out polling base undelegation; refresh base state or check Solscan.";
+    render();
   } catch (e) {
     state.error = (e as Error).message;
     state.phase = "ER_LIVE";
@@ -592,6 +615,45 @@ function setElText(id: string, text: string) {
 function setDisabled(id: string, disabled: boolean) {
   const el = document.getElementById(id) as HTMLButtonElement | HTMLSelectElement | null;
   if (el) el.disabled = disabled;
+}
+
+function el(tag: string, className?: string, text?: string): HTMLElement {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function renderBookSide(
+  containerId: string,
+  orders: Array<{ orderId: bigint; price: bigint; remaining: bigint; traderIdx: number }>,
+  sideClass: "ask" | "bid",
+  maxQty: number,
+  emptyText: string,
+) {
+  const container = document.getElementById(containerId);
+  if (!container) return;
+  container.replaceChildren();
+  if (orders.length === 0) {
+    const empty = el("div", undefined, emptyText);
+    empty.style.color = "var(--muted)";
+    empty.style.padding = "8px 6px";
+    container.appendChild(empty);
+    return;
+  }
+  for (const o of orders) {
+    const row = el("div", `book-row ${sideClass}`);
+    const depth = el("div", "depth");
+    depth.style.width = `${Math.min(100, (Number(o.remaining) / maxQty) * 100)}%`;
+    row.append(
+      depth,
+      el("span", "oid", `#${o.orderId}`),
+      el("span", "px", o.price.toString()),
+      el("span", "qty", o.remaining.toString()),
+      el("span", "trd", TRADER_LABELS[o.traderIdx] ?? `T${o.traderIdx}`),
+    );
+    container.appendChild(row);
+  }
 }
 
 function render() {
@@ -612,7 +674,7 @@ function render() {
   setElText("inv-quote", `${fmtNum(state.currentQuote)} / ${fmtNum(state.initialQuote)}`);
   setElText(
     "inv-status",
-    state.market ? (state.conservationOk ? "PROVED & HOLDING (0 DRIFT)" : "VIOLATION") : "PROVED (16 THEOREMS)",
+    state.market ? (state.conservationOk ? "RUNTIME SUM OK (0 DRIFT)" : "VIOLATION") : "20 LEAN THEOREMS (0 SORRY)",
   );
   setElText(
     "inv-er",
@@ -634,7 +696,7 @@ function render() {
   }
 
   setDisabled("sel-region", busy || live);
-  setDisabled("btn-init", busy);
+  setDisabled("btn-init", busy || live);
   setDisabled("btn-bot", !live);
   setElText("btn-bot", state.botRunning ? "2. Stop Live Matching Bot" : "2. Start Live Matching Bot");
   setDisabled("btn-commit", !live);
@@ -677,82 +739,75 @@ function render() {
       ...bids.map((o) => Number(o.remaining)),
     );
 
-    const asksEl = document.getElementById("asks-list");
-    if (asksEl) {
-      const asksRev = [...asks].slice(0, 7).reverse();
-      asksEl.innerHTML = asksRev.length
-        ? asksRev
-            .map(
-              (o) => `
-            <div class="book-row ask">
-              <div class="depth" style="width:${Math.min(100, (Number(o.remaining) / maxQty) * 100)}%"></div>
-              <span class="oid">#${o.orderId}</span>
-              <span class="px">${o.price}</span>
-              <span class="qty">${o.remaining}</span>
-              <span class="trd">${TRADER_LABELS[o.traderIdx] ?? `T${o.traderIdx}`}</span>
-            </div>`,
-            )
-            .join("")
-        : `<div style="color:var(--muted);padding:8px 6px">No resting asks</div>`;
-    }
-
-    const bidsEl = document.getElementById("bids-list");
-    if (bidsEl) {
-      const bidsTop = bids.slice(0, 7);
-      bidsEl.innerHTML = bidsTop.length
-        ? bidsTop
-            .map(
-              (o) => `
-            <div class="book-row bid">
-              <div class="depth" style="width:${Math.min(100, (Number(o.remaining) / maxQty) * 100)}%"></div>
-              <span class="oid">#${o.orderId}</span>
-              <span class="px">${o.price}</span>
-              <span class="qty">${o.remaining}</span>
-              <span class="trd">${TRADER_LABELS[o.traderIdx] ?? `T${o.traderIdx}`}</span>
-            </div>`,
-            )
-            .join("")
-        : `<div style="color:var(--muted);padding:8px 6px">No resting bids</div>`;
-    }
+    renderBookSide("asks-list", [...asks].slice(0, 7).reverse(), "ask", maxQty, "No resting asks");
+    renderBookSide("bids-list", bids.slice(0, 7), "bid", maxQty, "No resting bids");
 
     const tradersEl = document.getElementById("traders-body");
     if (tradersEl) {
-      tradersEl.innerHTML = m.traders
-        .map(
-          (t) => `
-          <tr>
-            <td><strong>${TRADER_LABELS[t.idx] ?? `Trader ${t.idx}`}</strong> <span style="color:var(--muted)">${t.owner.toBase58().slice(0, 4)}..${t.owner.toBase58().slice(-4)}</span></td>
-            <td class="num">${fmtNum(t.baseFree)}</td>
-            <td class="num" style="color:var(--slate)">${fmtNum(t.baseLocked)}</td>
-            <td class="num">${fmtNum(t.quoteFree)}</td>
-            <td class="num" style="color:var(--slate)">${fmtNum(t.quoteLocked)}</td>
-          </tr>`,
-        )
-        .join("");
+      tradersEl.replaceChildren();
+      for (const t of m.traders) {
+        const tr = document.createElement("tr");
+        const tdName = document.createElement("td");
+        const strong = el("strong", undefined, TRADER_LABELS[t.idx] ?? `Trader ${t.idx}`);
+        const addr = el(
+          "span",
+          undefined,
+          ` ${t.owner.toBase58().slice(0, 4)}..${t.owner.toBase58().slice(-4)}`,
+        );
+        addr.style.color = "var(--muted)";
+        tdName.append(strong, addr);
+
+        const tdBf = el("td", "num", fmtNum(t.baseFree));
+        const tdBl = el("td", "num", fmtNum(t.baseLocked));
+        tdBl.style.color = "var(--slate)";
+        const tdQf = el("td", "num", fmtNum(t.quoteFree));
+        const tdQl = el("td", "num", fmtNum(t.quoteLocked));
+        tdQl.style.color = "var(--slate)";
+        tr.append(tdName, tdBf, tdBl, tdQf, tdQl);
+        tradersEl.appendChild(tr);
+      }
     }
   }
 
   setElText("tape-count", `${state.tape.length} events`);
   const tapeEl = document.getElementById("tape-list");
   if (tapeEl) {
-    tapeEl.innerHTML = state.tape
-      .map((e) => {
-        const t = new Date(e.ts).toTimeString().slice(0, 8);
-        const sigHtml = e.sig
-          ? `<a class="sig-link" target="_blank" rel="noreferrer" href="https://solscan.io/tx/${e.sig}?cluster=devnet">${e.sig.slice(0, 12)}...</a>`
-          : `<span class="sig-link">—</span>`;
-        return `
-          <div class="tape-row">
-            <span style="color:var(--muted)">${t}</span>
-            <span class="badge ${e.layer}">${e.layer}</span>
-            <span style="font-weight:600">${e.action}</span>
-            <span style="color:var(--chalk);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${e.detail}</span>
-            <span style="text-align:right;color:var(--er-cyan)">${e.ms ? e.ms + " ms" : "—"}</span>
-            <span style="text-align:right;color:var(--slate)">${e.cu ? e.cu + " CU" : "—"}</span>
-            ${sigHtml}
-          </div>`;
-      })
-      .join("");
+    tapeEl.replaceChildren();
+    for (const e of state.tape) {
+      const row = el("div", "tape-row");
+      const ts = el("span", undefined, new Date(e.ts).toTimeString().slice(0, 8));
+      ts.style.color = "var(--muted)";
+      const badge = el("span", `badge ${e.layer}`, e.layer);
+      const action = el("span", undefined, e.action);
+      action.style.fontWeight = "600";
+      const detail = el("span", undefined, e.detail);
+      detail.style.color = "var(--chalk)";
+      detail.style.overflow = "hidden";
+      detail.style.textOverflow = "ellipsis";
+      detail.style.whiteSpace = "nowrap";
+      const ms = el("span", undefined, e.ms ? `${e.ms} ms` : "—");
+      ms.style.textAlign = "right";
+      ms.style.color = "var(--er-cyan)";
+      const cu = el("span", undefined, e.cu ? `${e.cu} CU` : "—");
+      cu.style.textAlign = "right";
+      cu.style.color = "var(--slate)";
+
+      let sigNode: HTMLElement;
+      if (e.sig && /^[1-9A-HJ-NP-Za-km-z]{32,96}$/.test(e.sig)) {
+        const a = document.createElement("a");
+        a.className = "sig-link";
+        a.target = "_blank";
+        a.rel = "noreferrer";
+        a.href = `https://solscan.io/tx/${encodeURIComponent(e.sig)}?cluster=devnet`;
+        a.textContent = `${e.sig.slice(0, 12)}...`;
+        sigNode = a;
+      } else {
+        sigNode = el("span", "sig-link", "—");
+      }
+
+      row.append(ts, badge, action, detail, ms, cu, sigNode);
+      tapeEl.appendChild(row);
+    }
   }
 }
 
@@ -767,6 +822,6 @@ document.getElementById("btn-buy")?.addEventListener("click", () => placeManualO
 document.getElementById("btn-sell")?.addEventListener("click", () => placeManualOrder(SIDE_ASK));
 document.getElementById("p-ovf")?.addEventListener("click", () => runAdversarialProbe("overflow"));
 document.getElementById("p-zero")?.addEventListener("click", () => runAdversarialProbe("zero_price"));
-document.getElementById("p-auth")?.addEventListener("click", () => runAdversarialProbe("unauth_cancel"));
+document.getElementById("p-auth")?.addEventListener("click", () => runAdversarialProbe("unauth_commit"));
 
 render();

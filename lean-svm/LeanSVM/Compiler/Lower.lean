@@ -1265,6 +1265,7 @@ private partial def codeMayFail (env : Environment) (c : Code .pure)
         let (baseName, _) := stripRedArg n
         if baseName == ``LeanSVM.SvmStep.err || baseName == ``LeanSVM.SolanaM.fail ||
            baseName == ``LeanSVM.SolanaM.require || baseName == ``LeanSVM.sysInvokeSignedC ||
+           baseName == ``LeanSVM.sysTryFindProgramAddress ||
            baseName == ``Nat.add || baseName == ``Nat.mul then
           true
         else if baseName == ``LeanSVM.SvmStep.ok || isCtor env baseName then

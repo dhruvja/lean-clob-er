@@ -2446,25 +2446,74 @@ theorem sysInvokeSignedC_pda_seeds_and_privilege_escalation :
       | _ => false) = true := by
   exact ⟨rfl, rfl, rfl, rfl⟩
 
+private def pdaEd25519P : Nat := 2 ^ 255 - 19
+private def pdaEd25519D : Nat :=
+  37095705934669439343138083508754565189542113879843219016388785533085940283555
+private def pdaEd25519Exp : Nat := (pdaEd25519P - 5) / 8
+private def pdaEd25519Mask255 : Nat := 2 ^ 255
+
+private def pdaModPow (base exp m : Nat) : Nat :=
+  let rec go (b e acc : Nat) : Nat :=
+    if e = 0 then acc
+    else
+      let acc' := if e % 2 == 1 then (acc * b) % m else acc
+      go ((b * b) % m) (e / 2) acc'
+  termination_by e
+  go (base % m) exp 1
+
+private def pdaBytesToLeNat : List UInt8 → Nat
+  | [] => 0
+  | b :: rest => b.toNat + 256 * pdaBytesToLeNat rest
+
+/-- Exact Agave / `curve25519-dalek` Ed25519 off-curve check on a 32-byte digest. -/
+private def pdaDigestIsOffCurve (digest : List UInt8) : Bool :=
+  let y := (pdaBytesToLeNat digest % pdaEd25519Mask255) % pdaEd25519P
+  let y2 := (y * y) % pdaEd25519P
+  let u := (y2 + pdaEd25519P - 1) % pdaEd25519P
+  let v := (pdaEd25519D * y2 + 1) % pdaEd25519P
+  let v2 := (v * v) % pdaEd25519P
+  let v3 := (v2 * v) % pdaEd25519P
+  let v4 := (v2 * v2) % pdaEd25519P
+  let uv3 := (u * v3) % pdaEd25519P
+  let uv7 := (uv3 * v4) % pdaEd25519P
+  let pow := pdaModPow uv7 pdaEd25519Exp pdaEd25519P
+  let x := (uv3 * pow) % pdaEd25519P
+  let vx2 := (v * ((x * x) % pdaEd25519P)) % pdaEd25519P
+  !((vx2 == u) || (vx2 == (pdaEd25519P - u) % pdaEd25519P))
+
+private def findPdaBumpLoop (seedBytes progBytes : List UInt8) : Nat → Option (List UInt8 × UInt8)
+  | 0 => none
+  | k + 1 =>
+    let bump : UInt8 := UInt8.ofNat k
+    let digest := Sha256.hash (seedBytes ++ [bump] ++ progBytes ++ pdaMarkerBytes)
+    if pdaDigestIsOffCurve digest then some (digest, bump)
+    else findPdaBumpLoop seedBytes progBytes k
+
 /-- Find a canonical Program Derived Address via `sol_try_find_program_address`.
-    `seedsPtr` points to `seedsLen` 16-byte `(ptr, len)` descriptors (`SolSignerSeedC`),
-    `progIdPtr` points to a 32-byte program ID, `outPubkeyPtr` receives the 32-byte PDA,
-    and `outBumpPtr` receives the 1-byte bump seed. Returns `0` on success, `1` on invalid args. -/
+    Matches Agave `SyscallTryFindProgramAddress`:
+    - `seedsLen <= 15` (reserving the 16th seed for the 1-byte bump) and every seed `len <= 32`
+    - Traps (`.err Err.invalidSeeds`) on null pointers, invalid seed lengths, or overlapping output buffers
+    - Searches `bump` from `255` down to `0` for the first Ed25519 off-curve SHA-256 digest
+    - Returns `.ok 0` on success or `.ok 1` if all 256 bumps fall on-curve. -/
 @[noinline] def sysTryFindProgramAddress (seedsPtr seedsLen progIdPtr outPubkeyPtr outBumpPtr : UInt64)
     (s : SvmState) : SvmStep UInt64 :=
-  if outPubkeyPtr == 0 || outBumpPtr == 0 || progIdPtr == 0 ||
-     (seedsLen != 0 && seedsPtr == 0) || seedsLen > 16 then
-    .ok 1 s
+  let outOverlap := outBumpPtr.toNat ≥ outPubkeyPtr.toNat && outBumpPtr.toNat < outPubkeyPtr.toNat + 32
+  if outPubkeyPtr == 0 || outBumpPtr == 0 || progIdPtr == 0 || outOverlap ||
+     (seedsLen != 0 && seedsPtr == 0) || seedsLen >= MAX_PDA_SEEDS then
+    .err Err.invalidSeeds s
   else
-    let seedBytes := s.readSliceVec seedsPtr seedsLen.toNat
-    let progBytes := s.readBytes progIdPtr 32
-    let pdaMarker : List UInt8 := "ProgramDerivedAddress".toUTF8.toList
-    let digest := Sha256.hash (seedBytes ++ [255] ++ progBytes ++ pdaMarker)
-    let s1 := s.writeBytes outPubkeyPtr digest
-    let s2 := s1.writeU8 outBumpPtr 255
-    .ok 0 s2
+    match decodeSignerSeedGroup s.mem seedsPtr seedsLen.toNat with
+    | none => .err Err.invalidSeeds s
+    | some seedBytes =>
+      let progBytes := s.readBytes progIdPtr 32
+      match findPdaBumpLoop seedBytes progBytes 256 with
+      | none => .ok 1 s
+      | some (digest, bump) =>
+        let s1 := s.writeBytes outPubkeyPtr digest
+        let s2 := s1.writeU8 outBumpPtr bump
+        .ok 0 s2
 
-/-- Ergonomic `SolanaM` Wrappers -/
+/-! ### Ergonomic `SolanaM` Wrappers -/
 
 @[inline] def loadU8  (ptr : Ptr) (off : UInt64 := 0) : SolanaM UInt8  := rawLoadU8  (ptr + off)
 @[inline] def loadU16 (ptr : Ptr) (off : UInt64 := 0) : SolanaM UInt16 := rawLoadU16 (ptr + off)

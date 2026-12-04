@@ -313,6 +313,11 @@ export interface DelegationStatus {
   fqdn?: string;
 }
 
+export function isAllowedErFqdn(fqdn: string): boolean {
+  const norm = fqdn.replace(/\/+$/, "");
+  return Object.values(ER_VALIDATORS).some((v) => v.fqdn.replace(/\/+$/, "") === norm);
+}
+
 export async function getDelegationStatus(
   account: PublicKey,
   rpcUrl = ROUTER_RPC_URL,
@@ -320,6 +325,7 @@ export async function getDelegationStatus(
   const res = await fetch(rpcUrl, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
+    signal: AbortSignal.timeout(8_000),
     body: JSON.stringify({
       jsonrpc: "2.0",
       id: 1,
@@ -327,6 +333,9 @@ export async function getDelegationStatus(
       params: [account.toBase58()],
     }),
   });
+  if (!res.ok) {
+    throw new Error(`getDelegationStatus HTTP ${res.status}`);
+  }
   const json = (await res.json()) as { result?: DelegationStatus };
   return json.result ?? { isDelegated: false };
 }

@@ -14,7 +14,7 @@ index e65b001..feb2a05 100644
  
  /-! ## 2. Bit-Exact Memory Operation Equivalence (`SvmState` ↔ `loadBytes` / `storeBytes`) -/
 diff --git a/LeanSVM/Compiler/Lower.lean b/LeanSVM/Compiler/Lower.lean
-index c7295b9..7985066 100644
+index c7295b9..0ca49a3 100644
 --- a/LeanSVM/Compiler/Lower.lean
 +++ b/LeanSVM/Compiler/Lower.lean
 @@ -798,7 +798,7 @@ def hardwareIntrinsicRuntimeArity? : Name → Option Nat
@@ -42,7 +42,15 @@ index c7295b9..7985066 100644
  
    -- === UInt64 Arithmetic & Bitwise ===
    | ``UInt64.add => some <$> lowerBinScalar .add64 none (vals.getD 0 .erased) (vals.getD 1 .erased)
-@@ -1344,7 +1353,7 @@ private partial def containsSyscall (c : Code .pure) : Bool :=
+@@ -1256,6 +1265,7 @@ private partial def codeMayFail (env : Environment) (c : Code .pure)
+         let (baseName, _) := stripRedArg n
+         if baseName == ``LeanSVM.SvmStep.err || baseName == ``LeanSVM.SolanaM.fail ||
+            baseName == ``LeanSVM.SolanaM.require || baseName == ``LeanSVM.sysInvokeSignedC ||
++           baseName == ``LeanSVM.sysTryFindProgramAddress ||
+            baseName == ``Nat.add || baseName == ``Nat.mul then
+           true
+         else if baseName == ``LeanSVM.SvmStep.ok || isCtor env baseName then
+@@ -1344,7 +1354,7 @@ private partial def containsSyscall (c : Code .pure) : Bool :=
      let hit := match d.value with
        | .const n _ _ _ =>
          let (baseName, _) := stripRedArg n
@@ -51,38 +59,113 @@ index c7295b9..7985066 100644
        | _ => false
      hit || containsSyscall k
    | .jp d k => containsSyscall d.value || containsSyscall k
+diff --git a/LeanSVM/Compiler/LowerProofs.lean b/LeanSVM/Compiler/LowerProofs.lean
+index eca2562..2668e1f 100644
+--- a/LeanSVM/Compiler/LowerProofs.lean
++++ b/LeanSVM/Compiler/LowerProofs.lean
+@@ -757,9 +757,9 @@ theorem valToReg_rejects_tagged_payload (st : LowerState) :
+     exact ⟨_, lowerM_throw_eq _ st⟩
+ 
+ /-- **THEOREM (`hardwareIntrinsicRuntimeArity_complete`)**:
+-    Exact arity certification covering ALL 20 `LeanSVM` `@[noinline]` hardware intrinsics
++    Exact arity certification covering ALL 21 `LeanSVM` `@[noinline]` hardware intrinsics
+     (memory loads/stores, stack allocation, logging, memcpy/memset/memcmp, sha256, clock, rent,
+-    return data, CPI). -/
++    return data, CPI, PDA derivation). -/
+ theorem hardwareIntrinsicRuntimeArity_complete :
+     hardwareIntrinsicRuntimeArity? ``LeanSVM.rawLoadU8 = some 1 ∧
+     hardwareIntrinsicRuntimeArity? ``LeanSVM.rawLoadU16 = some 1 ∧
+@@ -780,8 +780,9 @@ theorem hardwareIntrinsicRuntimeArity_complete :
+     hardwareIntrinsicRuntimeArity? ``LeanSVM.sysGetClock = some 1 ∧
+     hardwareIntrinsicRuntimeArity? ``LeanSVM.sysGetRent = some 1 ∧
+     hardwareIntrinsicRuntimeArity? ``LeanSVM.sysSetReturnData = some 2 ∧
+-    hardwareIntrinsicRuntimeArity? ``LeanSVM.sysInvokeSignedC = some 5 := by
+-  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
++    hardwareIntrinsicRuntimeArity? ``LeanSVM.sysInvokeSignedC = some 5 ∧
++    hardwareIntrinsicRuntimeArity? ``LeanSVM.sysTryFindProgramAddress = some 5 := by
++  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+ 
+ /-- **THEOREM (`stripRedArg_sound`)**:
+     Exact characterization of `Lower.stripRedArg` on both `._redArg` and non-`_redArg` names. -/
 diff --git a/LeanSVM/Runtime.lean b/LeanSVM/Runtime.lean
-index 5c8da33..52ce703 100644
+index 5c8da33..ef43946 100644
 --- a/LeanSVM/Runtime.lean
 +++ b/LeanSVM/Runtime.lean
-@@ -2446,7 +2446,25 @@ theorem sysInvokeSignedC_pda_seeds_and_privilege_escalation :
+@@ -2446,6 +2446,73 @@ theorem sysInvokeSignedC_pda_seeds_and_privilege_escalation :
        | _ => false) = true := by
    exact ⟨rfl, rfl, rfl, rfl⟩
  
--/-! ### Ergonomic `SolanaM` Wrappers -/
++private def pdaEd25519P : Nat := 2 ^ 255 - 19
++private def pdaEd25519D : Nat :=
++  37095705934669439343138083508754565189542113879843219016388785533085940283555
++private def pdaEd25519Exp : Nat := (pdaEd25519P - 5) / 8
++private def pdaEd25519Mask255 : Nat := 2 ^ 255
++
++private def pdaModPow (base exp m : Nat) : Nat :=
++  let rec go (b e acc : Nat) : Nat :=
++    if e = 0 then acc
++    else
++      let acc' := if e % 2 == 1 then (acc * b) % m else acc
++      go ((b * b) % m) (e / 2) acc'
++  termination_by e
++  go (base % m) exp 1
++
++private def pdaBytesToLeNat : List UInt8 → Nat
++  | [] => 0
++  | b :: rest => b.toNat + 256 * pdaBytesToLeNat rest
++
++/-- Exact Agave / `curve25519-dalek` Ed25519 off-curve check on a 32-byte digest. -/
++private def pdaDigestIsOffCurve (digest : List UInt8) : Bool :=
++  let y := (pdaBytesToLeNat digest % pdaEd25519Mask255) % pdaEd25519P
++  let y2 := (y * y) % pdaEd25519P
++  let u := (y2 + pdaEd25519P - 1) % pdaEd25519P
++  let v := (pdaEd25519D * y2 + 1) % pdaEd25519P
++  let v2 := (v * v) % pdaEd25519P
++  let v3 := (v2 * v) % pdaEd25519P
++  let v4 := (v2 * v2) % pdaEd25519P
++  let uv3 := (u * v3) % pdaEd25519P
++  let uv7 := (uv3 * v4) % pdaEd25519P
++  let pow := pdaModPow uv7 pdaEd25519Exp pdaEd25519P
++  let x := (uv3 * pow) % pdaEd25519P
++  let vx2 := (v * ((x * x) % pdaEd25519P)) % pdaEd25519P
++  !((vx2 == u) || (vx2 == (pdaEd25519P - u) % pdaEd25519P))
++
++private def findPdaBumpLoop (seedBytes progBytes : List UInt8) : Nat → Option (List UInt8 × UInt8)
++  | 0 => none
++  | k + 1 =>
++    let bump : UInt8 := UInt8.ofNat k
++    let digest := Sha256.hash (seedBytes ++ [bump] ++ progBytes ++ pdaMarkerBytes)
++    if pdaDigestIsOffCurve digest then some (digest, bump)
++    else findPdaBumpLoop seedBytes progBytes k
++
 +/-- Find a canonical Program Derived Address via `sol_try_find_program_address`.
-+    `seedsPtr` points to `seedsLen` 16-byte `(ptr, len)` descriptors (`SolSignerSeedC`),
-+    `progIdPtr` points to a 32-byte program ID, `outPubkeyPtr` receives the 32-byte PDA,
-+    and `outBumpPtr` receives the 1-byte bump seed. Returns `0` on success, `1` on invalid args. -/
++    Matches Agave `SyscallTryFindProgramAddress`:
++    - `seedsLen <= 15` (reserving the 16th seed for the 1-byte bump) and every seed `len <= 32`
++    - Traps (`.err Err.invalidSeeds`) on null pointers, invalid seed lengths, or overlapping output buffers
++    - Searches `bump` from `255` down to `0` for the first Ed25519 off-curve SHA-256 digest
++    - Returns `.ok 0` on success or `.ok 1` if all 256 bumps fall on-curve. -/
 +@[noinline] def sysTryFindProgramAddress (seedsPtr seedsLen progIdPtr outPubkeyPtr outBumpPtr : UInt64)
 +    (s : SvmState) : SvmStep UInt64 :=
-+  if outPubkeyPtr == 0 || outBumpPtr == 0 || progIdPtr == 0 ||
-+     (seedsLen != 0 && seedsPtr == 0) || seedsLen > 16 then
-+    .ok 1 s
++  let outOverlap := outBumpPtr.toNat ≥ outPubkeyPtr.toNat && outBumpPtr.toNat < outPubkeyPtr.toNat + 32
++  if outPubkeyPtr == 0 || outBumpPtr == 0 || progIdPtr == 0 || outOverlap ||
++     (seedsLen != 0 && seedsPtr == 0) || seedsLen >= MAX_PDA_SEEDS then
++    .err Err.invalidSeeds s
 +  else
-+    let seedBytes := s.readSliceVec seedsPtr seedsLen.toNat
-+    let progBytes := s.readBytes progIdPtr 32
-+    let pdaMarker : List UInt8 := "ProgramDerivedAddress".toUTF8.toList
-+    let digest := Sha256.hash (seedBytes ++ [255] ++ progBytes ++ pdaMarker)
-+    let s1 := s.writeBytes outPubkeyPtr digest
-+    let s2 := s1.writeU8 outBumpPtr 255
-+    .ok 0 s2
++    match decodeSignerSeedGroup s.mem seedsPtr seedsLen.toNat with
++    | none => .err Err.invalidSeeds s
++    | some seedBytes =>
++      let progBytes := s.readBytes progIdPtr 32
++      match findPdaBumpLoop seedBytes progBytes 256 with
++      | none => .ok 1 s
++      | some (digest, bump) =>
++        let s1 := s.writeBytes outPubkeyPtr digest
++        let s2 := s1.writeU8 outBumpPtr bump
++        .ok 0 s2
 +
-+/-- Ergonomic `SolanaM` Wrappers -/
+ /-! ### Ergonomic `SolanaM` Wrappers -/
  
  @[inline] def loadU8  (ptr : Ptr) (off : UInt64 := 0) : SolanaM UInt8  := rawLoadU8  (ptr + off)
- @[inline] def loadU16 (ptr : Ptr) (off : UInt64 := 0) : SolanaM UInt16 := rawLoadU16 (ptr + off)
-@@ -2468,5 +2486,8 @@ theorem sysInvokeSignedC_pda_seeds_and_privilege_escalation :
+@@ -2468,5 +2535,8 @@ theorem sysInvokeSignedC_pda_seeds_and_privilege_escalation :
  @[inline] def getClock (outPtr : UInt64) : SolanaM UInt64 := sysGetClock outPtr
  @[inline] def getRent (outPtr : Ptr) : SolanaM UInt64 := sysGetRent outPtr
  @[inline] def setReturnData (bytesPtr len : UInt64) : SolanaM Unit := sysSetReturnData bytesPtr len

@@ -84,25 +84,28 @@ abbrev UNDEL_BUF_B16 : UInt8 := 0x72
 /-! ### Low-Level System CPI Helpers -/
 
 /-- Exact integer Rent minimum-balance calculation from the 24-byte `sol_get_rent_sysvar` buffer.
-    Handles both `exemption_threshold = 1.0` (`0x3ff0000000000000`, Agave 4.x devnet) and
-    `exemption_threshold = 2.0` (`0x4000000000000000`, mainnet/localnet) without floating point. -/
+    Handles `exemption_threshold = 1.0`, `2.0`, and general positive IEEE-754 `f64` thresholds
+    via exact 53-bit significand `mulDiv64` without floating-point instructions. -/
 @[noinline] def rentMinimumBalance (space : UInt64) : SolanaM UInt64 := do
   let rentBuf ← stackAlloc 24
   let rc ← getRent rentBuf
   SolanaM.require (rc == 0) Err.unsupportedSysvar
   let lamportsPerByteYear ← loadU64 rentBuf 0
   let thresholdBits ← loadU64 rentBuf 8
-  let base := (128 + space) * lamportsPerByteYear
+  let totalBytes ← checkedAdd64 space 128
+  let base ← checkedMul64 totalBytes lamportsPerByteYear
   if thresholdBits == 0x3ff0000000000000 then
     return base
   else if thresholdBits == 0x4000000000000000 then
-    return base * 2
+    checkedMul64 base 2
   else
-    -- General IEEE 754 f64 positive multiplier: ((1<<52 | frac) * base) >> (52 - exp)
+    let signBit := thresholdBits >>> 63
     let expBits := (thresholdBits >>> 52) &&& 0x7FF
-    SolanaM.require (expBits >= 1023 && expBits <= 1030) Err.unsupportedSysvar
+    let frac    := thresholdBits &&& 0xFFFFFFFFFFFFF
+    SolanaM.require (signBit == 0 && expBits >= 1023 && expBits <= 1030) Err.unsupportedSysvar
+    let mant  := ((1 : UInt64) <<< 52) ||| frac
     let shift := expBits - 1023
-    return base <<< shift
+    LeanSVM.Math.mulDiv64 base mant ((1 : UInt64) <<< (52 - shift))
 
 /-- Invoke `SystemProgram::CreateAccount` (opcode `0u32`) with a pre-built `SolSignerSeedsC` pointer.
     Stack usage: 240 bytes (40 ix + 32 metas + 112 infos + 56 data). -/
@@ -124,9 +127,39 @@ abbrev UNDEL_BUF_B16 : UInt8 := 0x72
   let rc ← sysInvokeSignedC buf infos 2 signersPtr 1
   SolanaM.require (rc == 0) rc
 
-/-- Create a buffer PDA `["buffer", targetKey, bump]` with 0 lamports and `space` bytes
-    owned by `ownerProgKeyPtr`. Uses `sol_try_find_program_address` to derive the canonical bump. -/
-@[noinline] def createBufferPda (sysProg payer bufferAcc targetAcc : AccountView)
+/-- Invoke `SystemProgram::Allocate` (opcode `8u32`) with a pre-built `SolSignerSeedsC` pointer. -/
+@[noinline] def systemAllocateWithSigners (sysProg pdaAcc : AccountView)
+    (space : UInt64) (signersPtr : Ptr) : SolanaM Unit := do
+  let buf ← stackAlloc 128
+  let metas := buf + 40
+  let infos := buf + 56
+  let data  := buf + 112
+  storeU32 data 0 8
+  storeU64 data 4 space
+  writeMeta metas pdaAcc 1 1
+  writeAccountInfo infos pdaAcc
+  writeInstruction buf (AccountView.keyPtr sysProg) metas 1 data 12
+  let rc ← sysInvokeSignedC buf infos 1 signersPtr 1
+  SolanaM.require (rc == 0) rc
+
+/-- Invoke `SystemProgram::Assign` (opcode `1u32`) with a pre-built `SolSignerSeedsC` pointer. -/
+@[noinline] def systemAssignWithSigners (sysProg pdaAcc : AccountView)
+    (ownerKeyPtr signersPtr : Ptr) : SolanaM Unit := do
+  let buf ← stackAlloc 152
+  let metas := buf + 40
+  let infos := buf + 56
+  let data  := buf + 112
+  storeU32 data 0 1
+  pubkeyCopy (data + 4) ownerKeyPtr
+  writeMeta metas pdaAcc 1 1
+  writeAccountInfo infos pdaAcc
+  writeInstruction buf (AccountView.keyPtr sysProg) metas 1 data 36
+  let rc ← sysInvokeSignedC buf infos 1 signersPtr 1
+  SolanaM.require (rc == 0) rc
+
+/-- Create a buffer PDA `["buffer", targetKey, bump]` with `space` bytes owned by `ownerProgKeyPtr`.
+    Uses PDA-signed `Allocate` + `Assign` (immune to lamport pre-funding griefing on `CreateAccount`). -/
+@[noinline] def createBufferPda (sysProg bufferAcc targetAcc : AccountView)
     (space : UInt64) (ownerProgKeyPtr : Ptr) : SolanaM Unit := do
   -- 8B "buffer"+bump + 32B outPda + 48B seedsArr(3x16) + 16B signersArr = 104 bytes
   let sbuf ← stackAlloc 104
@@ -146,10 +179,15 @@ abbrev UNDEL_BUF_B16 : UInt8 := 0x72
   storeU64 seedsArr 40 1
   storeU64 signersArr 0 seedsArr
   storeU64 signersArr 8 3
-  systemCreateAccountWithSigners sysProg payer bufferAcc 0 space ownerProgKeyPtr signersArr
+  systemAllocateWithSigners sysProg bufferAcc space signersArr
+  systemAssignWithSigners sysProg bufferAcc ownerProgKeyPtr signersArr
 
-/-- Close a program-owned PDA back to `payer`: transfer lamports, resize data to 0, assign to System Program. -/
+/-- Close a program-owned PDA back to `payer`: zero data, transfer lamports, resize to 0, assign to System Program. -/
 @[noinline] def closePdaToPayer (payer pdaAcc : AccountView) : SolanaM Unit := do
+  SolanaM.require (!(← pubkeyEq (AccountView.keyPtr payer) (AccountView.keyPtr pdaAcc))) Err.invalidArgument
+  let dlen ← AccountView.dataLen pdaAcc
+  if dlen > 0 then
+    memset (AccountView.dataPtr pdaAcc) 0 dlen
   let pLamp ← AccountView.lamports payer
   let aLamp ← AccountView.lamports pdaAcc
   let total ← checkedAdd64 pLamp aLamp
@@ -244,6 +282,14 @@ abbrev UNDEL_BUF_B16 : UInt8 := 0x72
     (payer pdaAcc ownerProg bufferAcc delRec delMeta sysProg delegationProg : AccountView)
     (progId : Ptr) (tagU32 : UInt32) (keySeedPtr : Ptr) (bump : UInt8) (validatorPtr : Ptr) :
     SolanaM Unit := do
+  AccountView.requireNonDup payer
+  AccountView.requireNonDup pdaAcc
+  AccountView.requireNonDup ownerProg
+  AccountView.requireNonDup bufferAcc
+  AccountView.requireNonDup delRec
+  AccountView.requireNonDup delMeta
+  AccountView.requireNonDup sysProg
+  AccountView.requireNonDup delegationProg
   SolanaM.require (← AccountView.isSigner payer) Err.missingRequiredSignature
   SolanaM.require (← AccountView.isWritable pdaAcc) Err.invalidAccountData
   SolanaM.require (← pubkeyEq (AccountView.keyPtr ownerProg) progId) Err.incorrectProgramId
@@ -252,7 +298,7 @@ abbrev UNDEL_BUF_B16 : UInt8 := 0x72
   checkDelegationProg delegationProg
 
   let dlen ← AccountView.dataLen pdaAcc
-  createBufferPda sysProg payer bufferAcc pdaAcc dlen progId
+  createBufferPda sysProg bufferAcc pdaAcc dlen progId
   memcpy (AccountView.dataPtr bufferAcc) (AccountView.dataPtr pdaAcc) dlen
   memset (AccountView.dataPtr pdaAcc) 0 dlen
 
@@ -272,6 +318,10 @@ abbrev UNDEL_BUF_B16 : UInt8 := 0x72
     `undelegate = true` : CommitAndUndelegate Standalone (33 bytes). -/
 @[noinline] def scheduleIntentSingle (payer targetAcc magicProg magicCtx : AccountView)
     (undelegate : Bool) : SolanaM Unit := do
+  AccountView.requireNonDup payer
+  AccountView.requireNonDup targetAcc
+  AccountView.requireNonDup magicProg
+  AccountView.requireNonDup magicCtx
   SolanaM.require (← AccountView.isSigner payer) Err.missingRequiredSignature
   checkMagicProg magicProg
   checkMagicContext magicCtx
@@ -334,6 +384,10 @@ abbrev UNDEL_BUF_B16 : UInt8 := 0x72
     verifies canonical undelegation buffer PDA, recreates `delegatedAcc`, and copies data back. -/
 @[noinline] def processUndelegation (delegatedAcc bufferAcc payer sysProg : AccountView)
     (progId cbPtr : Ptr) (cbLen : UInt64) : SolanaM Unit := do
+  AccountView.requireNonDup delegatedAcc
+  AccountView.requireNonDup bufferAcc
+  AccountView.requireNonDup payer
+  AccountView.requireNonDup sysProg
   SolanaM.require (← AccountView.isSigner bufferAcc) Err.missingRequiredSignature
   let bufOwnedByDel ← checkKey4 (AccountView.ownerPtr bufferAcc)
     DELEGATION_PROG_W0 DELEGATION_PROG_W1 DELEGATION_PROG_W2 DELEGATION_PROG_W3

@@ -279,7 +279,7 @@
         <span class="tag">Lean 4 (lean-svm) sBPF v3 + MagicBlock Ephemeral Rollups</span>
       </div>
       <div class="pills">
-        <span class="pill amber">19,144 B · 0 HEAP · 0 SORRY</span>
+        <span class="pill amber" id="pill-elf">24,320 B · sBPF v3 · 0 HEAP</span>
         <span class="pill cyan" id="pill-phase">IDLE</span>
         <span class="pill" id="pill-prog">GF5cfo...Znya</span>
       </div>
@@ -288,8 +288,8 @@
     <div class="invariant-strip">
       <div class="inv-group">
         <div class="inv-item">
-          <span class="inv-label">Conservation</span>
-          <span class="inv-val ok" id="inv-status">PROVED (16 THEOREMS)</span>
+          <span class="inv-label">Balance Sum</span>
+          <span class="inv-val ok" id="inv-status">20 LEAN THEOREMS (0 SORRY)</span>
         </div>
         <div class="inv-item">
           <span class="inv-label">Σ Base</span>
@@ -376,7 +376,7 @@
             <div class="metric">
               <div class="k">ER Txs Sent</div>
               <div class="v" id="m-txs">0</div>
-              <div class="sub">zero base fees</div>
+              <div class="sub">zero ER tx fees</div>
             </div>
           </div>
 
@@ -408,29 +408,29 @@
 
       <section class="pane">
         <div class="pane-head">
-          <span class="pane-title">Lean 4 Formal Proofs (16 Theorems)</span>
+          <span class="pane-title">Lean 4 Proofs (20 Theorems)</span>
           <span class="pane-title" style="color:var(--proof-amber)">0 SORRY</span>
         </div>
         <div class="pane-body">
           <div class="theorem-card">
-            <div class="theorem-name">bid_fill_conserves_base_and_quote</div>
-            <div class="theorem-stmt">t'.totalBase + m'.totalBase = taker.totalBase + maker.totalBase ∧ t'.totalQuote + m'.totalQuote = taker.totalQuote + maker.totalQuote</div>
-            <div class="theorem-meta">axioms: [propext, Classical.choice, Quot.sound]</div>
+            <div class="theorem-name">bid_fill_conserves_base_and_quote (Nat model)</div>
+            <div class="theorem-stmt">Pure accounting model: t'.totalBase + m'.totalBase = taker + maker ∧ t'.totalQuote + m'.totalQuote = taker + maker</div>
+            <div class="theorem-meta">7 accounting-model theorems · axioms: [propext, Classical.choice, Quot.sound]</div>
           </div>
           <div class="theorem-card">
-            <div class="theorem-name">bid_fill_price_improvement_exact</div>
-            <div class="theorem-stmt">m'.quoteFree = maker.quoteFree + fillQty * makerPrice ∧ t'.quoteFree = taker.quoteFree + fillQty * (takerPrice - makerPrice)</div>
-            <div class="theorem-meta">axioms: [propext]</div>
+            <div class="theorem-name">isBetterMatch_trans &amp; canMatch_iff (on-chain)</div>
+            <div class="theorem-stmt">On-chain crossing predicate &amp; strict partial order on (price, orderId) for Bids and Asks</div>
+            <div class="theorem-meta">4 comparator theorems · axioms: [propext, Classical.choice, Quot.sound]</div>
           </div>
           <div class="theorem-card">
-            <div class="theorem-name">isBetterMatch_trans &amp; isBetterMatch_irrefl</div>
-            <div class="theorem-stmt">Strict partial order on (price, orderId) — deterministic FIFO price-time priority for Bids &amp; Asks</div>
-            <div class="theorem-meta">axioms: [propext, Classical.choice, Quot.sound]</div>
+            <div class="theorem-name">placeOrder_rejects_notional_overflow / wrong_owner / dup</div>
+            <div class="theorem-stmt">Direct SolanaM pre-write guards: invalid owner (all 4 words), dup stub, zero price/qty, or u64 overflow reject before any memory write</div>
+            <div class="theorem-meta">8 order/cancel guard theorems · post-lock errors rely on Solana tx rollback</div>
           </div>
           <div class="theorem-card">
-            <div class="theorem-name">placeOrder_rejects_wrong_owner / non_signer / zero_price</div>
-            <div class="theorem-stmt">SolanaM.runEntry (processPlaceOrder ...) s = (Err.*, s) — zero VM memory mutation on every reject path</div>
-            <div class="theorem-meta">certified pre-peephole ELF · 494 verified opt passes</div>
+            <div class="theorem-name">commitMarket_rejects_non_authority (on-chain)</div>
+            <div class="theorem-stmt">Direct SolanaM guard: any non-authority ER signer is rejected before CPI, protecting the 10-commit session quota</div>
+            <div class="theorem-meta">certified pre-peephole ELF (LCNF lowering remains in lean-svm TCB)</div>
           </div>
 
           <div class="probes">
@@ -438,7 +438,7 @@
             <div class="probes-btns">
               <button class="danger" id="p-ovf" disabled>Try u64 Overflow</button>
               <button class="danger" id="p-zero" disabled>Try Price = 0</button>
-              <button class="danger" id="p-auth" disabled>Try Steal Cancel</button>
+              <button class="danger" id="p-auth" disabled>Try Non-Auth Commit</button>
             </div>
           </div>
         </div>

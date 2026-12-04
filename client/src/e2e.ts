@@ -1,4 +1,5 @@
 import {
+  ComputeBudgetProgram,
   Connection,
   Keypair,
   SystemProgram,
@@ -6,7 +7,10 @@ import {
   sendAndConfirmTransaction,
 } from "@solana/web3.js";
 import { GetCommitmentSignature } from "@magicblock-labs/ephemeral-rollups-sdk";
+import crypto from "crypto";
 import fs from "fs";
+import path from "path";
+import { execFileSync } from "child_process";
 import {
   BASE_RPC_URL,
   DELEGATION_PROGRAM_ID,
@@ -18,6 +22,7 @@ import {
   deriveMarketPda,
   fetchMarket,
   getDelegationStatus,
+  isAllowedErFqdn,
   ixCancelOrder,
   ixCommitAndUndelegate,
   ixCommitMarket,
@@ -32,23 +37,33 @@ function assert(cond: boolean, msg: string) {
   if (!cond) throw new Error(`ASSERTION FAILED: ${msg}`);
 }
 
+let erTxNonce = 0;
+
 async function sendErTx(
   erConn: Connection,
   tx: Transaction,
   signers: Keypair[],
   cachedBlockhash?: string,
 ): Promise<{ sig: string; ms: number; cu?: number }> {
-  const blockhash = cachedBlockhash ?? (await erConn.getLatestBlockhash("confirmed")).blockhash;
   const payer = signers[0];
   if (!payer) throw new Error("Missing signer");
-  tx.feePayer = payer.publicKey;
-  tx.recentBlockhash = blockhash;
-  tx.sign(...signers);
-  const raw = tx.serialize();
+  // Add unique compute-unit limit per tx so cached ER blockhash never produces duplicate signatures
+  const uniqueTx = new Transaction().add(
+    ComputeBudgetProgram.setComputeUnitLimit({ units: 100_000 + (++erTxNonce % 50_000) }),
+    ...tx.instructions,
+  );
+  const blockhash = cachedBlockhash ?? (await erConn.getLatestBlockhash("confirmed")).blockhash;
+  uniqueTx.feePayer = payer.publicKey;
+  uniqueTx.recentBlockhash = blockhash;
+  uniqueTx.sign(...signers);
+  const raw = uniqueTx.serialize();
   const t0 = performance.now();
   const sig = await erConn.sendRawTransaction(raw, { skipPreflight: true });
-  await erConn.confirmTransaction(sig, "confirmed");
+  const conf = await erConn.confirmTransaction(sig, "confirmed");
   const ms = performance.now() - t0;
+  if (conf.value.err !== null) {
+    throw new Error(`ER tx ${sig} failed on-chain: ${JSON.stringify(conf.value.err)}`);
+  }
   let cu: number | undefined;
   try {
     const details = await erConn.getTransaction(sig, {
@@ -57,9 +72,40 @@ async function sendErTx(
     });
     cu = details?.meta?.computeUnitsConsumed;
   } catch {
-    // optional telemetry
+    // optional CU telemetry
   }
   return { sig, ms, cu };
+}
+
+function verifyDevnetBinaryMatchesLocal() {
+  const localSo = path.resolve(import.meta.dir, "../../program/build/lean_clob.so");
+  if (!fs.existsSync(localSo)) {
+    throw new Error(`Local binary not found: ${localSo}`);
+  }
+  const localBytes = fs.readFileSync(localSo);
+  const localHash = crypto.createHash("sha256").update(new Uint8Array(localBytes)).digest("hex");
+  const dumpPath = `/tmp/lean_clob_dump_${Date.now()}.so`;
+  const solanaBin = `${process.env.HOME}/.local/share/solana/install/releases/4.1.2/solana-release/bin/solana`;
+  execFileSync(solanaBin, [
+    "program",
+    "dump",
+    PROGRAM_ID.toBase58(),
+    dumpPath,
+    "--url",
+    "https://api.devnet.solana.com",
+  ]);
+  const dumped = fs.readFileSync(dumpPath);
+  fs.unlinkSync(dumpPath);
+  // Program data account is padded to allocated size; compare exact local ELF prefix
+  const onChainHash = crypto
+    .createHash("sha256")
+    .update(new Uint8Array(dumped.subarray(0, localBytes.length)))
+    .digest("hex");
+  assert(
+    localHash === onChainHash,
+    `Devnet binary mismatch! local=${localHash} vs devnet=${onChainHash}`,
+  );
+  console.log(`  ELF sha256 verified bit-for-bit on Devnet: ${localHash} (${localBytes.length} bytes)`);
 }
 
 async function main() {
@@ -67,7 +113,6 @@ async function main() {
     Uint8Array.from(JSON.parse(fs.readFileSync(`${process.env.HOME}/.config/solana/id.json`, "utf8"))),
   );
 
-  // Fresh authority per run so every E2E run exercises Init -> Delegate -> ER -> Commit -> Undelegate
   const authority = Keypair.generate();
   const makerA = Keypair.generate();
   const makerB = Keypair.generate();
@@ -76,12 +121,16 @@ async function main() {
   const [market, bump] = deriveMarketPda(authority.publicKey);
   const baseConn = new Connection(BASE_RPC_URL, "confirmed");
 
-  console.log("=== LeanCLOB on MagicBlock ER — Full Devnet E2E ===");
+  console.log("=== LeanCLOB on MagicBlock ER — Hardened Devnet E2E ===");
   console.log("Program ID :", PROGRAM_ID.toBase58());
   console.log("Authority  :", authority.publicKey.toBase58());
   console.log("Market PDA :", market.toBase58(), `(bump ${bump})`);
 
-  // 1. Fund authority with 0.08 SOL from master payer (covers market rent + delegation PDAs + fees)
+  // 0. Verify on-chain devnet ELF matches local certified build bit-for-bit
+  console.log("\n[0/7] Verifying on-chain Devnet ELF matches local certified build...");
+  verifyDevnetBinaryMatchesLocal();
+
+  // 1. Fund authority with 0.08 SOL from master payer
   console.log("\n[1/7] Funding fresh market authority on Solana Devnet...");
   const fundTx = new Transaction().add(
     SystemProgram.transfer({
@@ -93,13 +142,14 @@ async function main() {
   const fundSig = await sendAndConfirmTransaction(baseConn, fundTx, [master]);
   console.log("  Funded 0.08 SOL:", fundSig);
 
-  // 2. InitMarket + Register & Deposit 3 traders on Base Layer
-  console.log("\n[2/7] Initializing Market PDA & depositing trader balances on Base Layer...");
+  // 2. InitMarket + Register & Deposit 3 traders + Authority self-registration (proves resolveDup!)
+  console.log("\n[2/7] Initializing Market PDA & depositing traders (including authority self-register)...");
   const initTx = new Transaction()
     .add(ixInitMarket(authority.publicKey, market, bump))
     .add(ixRegisterDeposit(authority.publicKey, market, makerA.publicKey, 1_000n, 500_000n))
     .add(ixRegisterDeposit(authority.publicKey, market, makerB.publicKey, 1_000n, 500_000n))
-    .add(ixRegisterDeposit(authority.publicKey, market, taker.publicKey, 500n, 1_000_000n));
+    .add(ixRegisterDeposit(authority.publicKey, market, taker.publicKey, 500n, 1_000_000n))
+    .add(ixRegisterDeposit(authority.publicKey, market, authority.publicKey, 100n, 100_000n));
   const initSig = await sendAndConfirmTransaction(baseConn, initTx, [authority]);
   console.log("  Init + Deposit sig:", initSig);
 
@@ -108,8 +158,12 @@ async function main() {
   console.log(
     `  Initial Base state: traders=${m0.numTraders} totalBase=${bal0.totalBase} totalQuote=${bal0.totalQuote}`,
   );
-  assert(m0.numTraders === 3, "expected 3 traders");
-  assert(bal0.totalBase === 2_500n && bal0.totalQuote === 2_000_000n, "initial balance mismatch");
+  assert(m0.numTraders === 4, `expected 4 traders, got ${m0.numTraders}`);
+  assert(
+    m0.traders[3]!.owner.equals(authority.publicKey),
+    "Authority self-registration (resolveDup) failed to store exact authority pubkey!",
+  );
+  assert(bal0.totalBase === 2_600n && bal0.totalQuote === 2_100_000n, "initial balance mismatch");
 
   // 3. Delegate Market PDA to MagicBlock ER (Asia 10ms)
   const targetValidator = ER_VALIDATORS.asia;
@@ -133,8 +187,8 @@ async function main() {
     }
     await new Promise((r) => setTimeout(r, 1000));
   }
-  assert(fqdn.length > 0, "Router never reported isDelegated=true within 30s");
-  console.log("  Router resolved ER FQDN:", fqdn);
+  assert(fqdn.length > 0 && isAllowedErFqdn(fqdn), `Unexpected or missing ER FQDN: ${fqdn}`);
+  console.log("  Router resolved allowlisted ER FQDN:", fqdn);
 
   const baseInfoDel = await baseConn.getAccountInfo(market, "confirmed");
   assert(
@@ -156,148 +210,177 @@ async function main() {
   assert(erReady, "ER did not clone delegated Market owned by LeanCLOB program");
   console.log("  Ownership invariant verified: Base=DelegationProgram, ER=LeanCLOB");
 
-  // 5. Execute CLOB matching scenarios + 12-tx latency burst on ER!
-  console.log("\n[5/7] Executing CLOB orders, price-time matching, price improvement & cancels on ER...");
+  // 5. Execute CLOB matching, Cancel-Maker STP, auth checks & 12-unique-tx burst on ER
+  console.log("\n[5/7] Executing CLOB orders, sweeps, Cancel-Maker STP, auth checks & 12-tx burst on ER...");
   const erBlockhash = (await erConn.getLatestBlockhash("confirmed")).blockhash;
+  const seqStart = (await fetchMarket(erConn, market)).seq;
 
-  // 5a. Maker A posts Ask: sell 100 @ 105 (orderId 1)
+  // 5a. Maker A Ask 100@105 (order #1), Maker B Ask 60@100 (order #2), Taker Bid 90@110 (2-level sweep)
   const r1 = await sendErTx(
     erConn,
     new Transaction().add(ixPlaceOrder(makerA.publicKey, market, SIDE_ASK, 105n, 100n)),
     [makerA],
     erBlockhash,
   );
-  console.log(`  MakerA Ask 100@105   -> ${r1.ms.toFixed(1)} ms | ${r1.cu ?? "?"} CU | ${r1.sig.slice(0, 16)}...`);
+  console.log(`  MakerA Ask 100@105   -> ${r1.ms.toFixed(1)} ms | ${r1.cu ?? "?"} CU`);
 
-  // 5b. Maker B posts better Ask: sell 60 @ 100 (orderId 2)
   const r2 = await sendErTx(
     erConn,
     new Transaction().add(ixPlaceOrder(makerB.publicKey, market, SIDE_ASK, 100n, 60n)),
     [makerB],
     erBlockhash,
   );
-  console.log(`  MakerB Ask  60@100   -> ${r2.ms.toFixed(1)} ms | ${r2.cu ?? "?"} CU | ${r2.sig.slice(0, 16)}...`);
+  console.log(`  MakerB Ask  60@100   -> ${r2.ms.toFixed(1)} ms | ${r2.cu ?? "?"} CU`);
 
-  // 5c. Taker posts aggressive Bid: buy 90 @ 110!
-  //     Must match MakerB's 60@100 FIRST (price priority!), then 30@105 from MakerA!
-  //     Taker pays 60*100 + 30*105 = 9,150 quote (price improvement = 90*110 - 9150 = 750 refunded!).
   const r3 = await sendErTx(
     erConn,
     new Transaction().add(ixPlaceOrder(taker.publicKey, market, SIDE_BID, 110n, 90n)),
     [taker],
     erBlockhash,
   );
-  console.log(`  Taker  Bid  90@110   -> ${r3.ms.toFixed(1)} ms | ${r3.cu ?? "?"} CU | ${r3.sig.slice(0, 16)}... (2-level sweep!)`);
+  console.log(`  Taker  Bid  90@110   -> ${r3.ms.toFixed(1)} ms | ${r3.cu ?? "?"} CU (2-level sweep!)`);
 
   const mAfterSweep = await fetchMarket(erConn, market);
   const balAfterSweep = sumBalances(mAfterSweep);
-  assert(
-    balAfterSweep.totalBase === bal0.totalBase && balAfterSweep.totalQuote === bal0.totalQuote,
-    `Conservation violated after sweep!`,
-  );
+  assert(balAfterSweep.totalBase === bal0.totalBase && balAfterSweep.totalQuote === bal0.totalQuote, "Conservation violated");
   assert(mAfterSweep.totalTrades === 2n, `Expected 2 trades, got ${mAfterSweep.totalTrades}`);
   const takerState = mAfterSweep.traders[2]!;
-  const resting0 = mAfterSweep.orders[0]!;
   assert(takerState.baseFree === 590n, `Taker base expected 590, got ${takerState.baseFree}`);
-  assert(
-    takerState.quoteFree === 1_000_000n - 9_150n,
-    `Taker quote expected ${1_000_000n - 9_150n}, got ${takerState.quoteFree}`,
-  );
-  assert(
-    takerState.quoteLocked === 0n,
-    `Taker locked quote expected 0, got ${takerState.quoteLocked}`,
-  );
-  assert(mAfterSweep.orders.length === 1 && resting0.remaining === 70n, "Expected MakerA 70 remaining");
-  console.log("  Verified exact 2-level price-priority sweep + 750 quote price improvement + strict conservation!");
+  assert(takerState.quoteFree === 1_000_000n - 9_150n, `Taker quote mismatch`);
+  assert(takerState.quoteLocked === 0n, `Taker quoteLocked expected 0`);
+  assert(mAfterSweep.orders.length === 1 && mAfterSweep.orders[0]!.remaining === 70n, "Expected MakerA 70 remaining");
 
-  // 5d. Unauthorized cancel attempt by Taker on MakerA's order #1 must fail cleanly
-  const badCancelTx = new Transaction().add(ixCancelOrder(taker.publicKey, market, 1n));
-  badCancelTx.feePayer = taker.publicKey;
-  badCancelTx.recentBlockhash = erBlockhash;
-  badCancelTx.sign(taker);
-  const badSim = await erConn.simulateTransaction(badCancelTx);
-  assert(badSim.value.err !== null, "Unauthorized cancel should have been rejected!");
-  console.log(`  Unauthorized cancel rejected cleanly (${JSON.stringify(badSim.value.err)})`);
-
-  // 5e. Cancel MakerA's remaining 70@105 (orderId 1)
-  const r4 = await sendErTx(
+  // 5b. Test Cancel-Maker STP: MakerA places Bid 10@110 against own resting Ask 70@105 (#1)
+  //     Must cancel own Ask #1 and rest Bid 10@110 without creating a crossed book!
+  const rStp = await sendErTx(
     erConn,
-    new Transaction().add(ixCancelOrder(makerA.publicKey, market, 1n)),
+    new Transaction().add(ixPlaceOrder(makerA.publicKey, market, SIDE_BID, 110n, 10n)),
     [makerA],
     erBlockhash,
   );
-  console.log(`  MakerA Cancel #1     -> ${r4.ms.toFixed(1)} ms | ${r4.cu ?? "?"} CU | ${r4.sig.slice(0, 16)}...`);
-  const mAfterCancel = await fetchMarket(erConn, market);
-  assert(mAfterCancel.orders.length === 0, "Orderbook should be empty after cancel");
-  assert(mAfterCancel.traders[0]!.baseLocked === 0n, "MakerA baseLocked should be 0 after cancel");
+  console.log(`  MakerA STP Bid@110   -> ${rStp.ms.toFixed(1)} ms | ${rStp.cu ?? "?"} CU (Cancel-Maker STP)`);
+  const mAfterStp = await fetchMarket(erConn, market);
+  assert(mAfterStp.orders.length === 1 && mAfterStp.orders[0]!.side === SIDE_BID, "Cancel-Maker STP failed to cancel self-ask!");
+  assert(mAfterStp.traders[0]!.baseLocked === 0n, "MakerA baseLocked should be 0 after self-ask cancelled");
 
-  // 5f. Rapid 12-tx trading burst on ER to measure real latency + CUs
-  console.log("\n  Running 12-tx high-frequency order/match/cancel burst on MagicBlock ER...");
+  // Cancel MakerA's resting bid (#3) to clear book
+  const rCancel = await sendErTx(
+    erConn,
+    new Transaction().add(ixCancelOrder(makerA.publicKey, market, mAfterStp.orders[0]!.orderId)),
+    [makerA],
+    erBlockhash,
+  );
+  console.log(`  MakerA Cancel #3     -> ${rCancel.ms.toFixed(1)} ms | ${rCancel.cu ?? "?"} CU`);
+
+  // 5c. Non-authority CommitMarket must fail cleanly (protects 10-commit quota!)
+  const badCommit = new Transaction().add(ixCommitMarket(taker.publicKey, market));
+  badCommit.feePayer = taker.publicKey;
+  badCommit.recentBlockhash = erBlockhash;
+  badCommit.sign(taker);
+  const badCommitSim = await erConn.simulateTransaction(badCommit);
+  assert(badCommitSim.value.err !== null, "Non-authority CommitMarket should have been rejected!");
+  console.log(`  Non-authority Commit rejected cleanly (${JSON.stringify(badCommitSim.value.err)})`);
+
+  // 5d. Unauthorized cancel must fail cleanly
+  await sendErTx(
+    erConn,
+    new Transaction().add(ixPlaceOrder(makerA.publicKey, market, SIDE_ASK, 108n, 20n)),
+    [makerA],
+    erBlockhash,
+  );
+  const mForAuth = await fetchMarket(erConn, market);
+  const makerOid = mForAuth.orders[0]!.orderId;
+  const badCancel = new Transaction().add(ixCancelOrder(taker.publicKey, market, makerOid));
+  badCancel.feePayer = taker.publicKey;
+  badCancel.recentBlockhash = erBlockhash;
+  badCancel.sign(taker);
+  const badCancelSim = await erConn.simulateTransaction(badCancel);
+  assert(badCancelSim.value.err !== null, "Unauthorized cancel should have been rejected!");
+  console.log(`  Unauthorized cancel rejected cleanly (${JSON.stringify(badCancelSim.value.err)})`);
+  await sendErTx(
+    erConn,
+    new Transaction().add(ixCancelOrder(makerA.publicKey, market, makerOid)),
+    [makerA],
+    erBlockhash,
+  );
+
+  // 5e. 12 strictly unique burst transactions on ER (distinct sigs + verified seq delta == 12!)
+  const seqBeforeBurst = (await fetchMarket(erConn, market)).seq;
+  console.log("\n  Running 12-tx strictly unique high-frequency burst on MagicBlock ER...");
+  const burstSigs = new Set<string>();
   const latencies: number[] = [];
   const cus: number[] = [];
   for (let i = 0; i < 6; i++) {
-    const px = 100n + BigInt(i % 3);
+    const px = 100n + BigInt(i);
+    const qty = 10n + BigInt(i);
     const askRes = await sendErTx(
       erConn,
-      new Transaction().add(ixPlaceOrder(makerA.publicKey, market, SIDE_ASK, px, 10n)),
+      new Transaction().add(ixPlaceOrder(makerA.publicKey, market, SIDE_ASK, px, qty)),
       [makerA],
       erBlockhash,
     );
+    burstSigs.add(askRes.sig);
     latencies.push(askRes.ms);
     if (askRes.cu) cus.push(askRes.cu);
 
     const bidRes = await sendErTx(
       erConn,
-      new Transaction().add(ixPlaceOrder(taker.publicKey, market, SIDE_BID, px + 1n, 10n)),
+      new Transaction().add(ixPlaceOrder(taker.publicKey, market, SIDE_BID, px + 1n, qty)),
       [taker],
       erBlockhash,
     );
+    burstSigs.add(bidRes.sig);
     latencies.push(bidRes.ms);
     if (bidRes.cu) cus.push(bidRes.cu);
   }
+  const seqAfterBurst = (await fetchMarket(erConn, market)).seq;
+  assert(burstSigs.size === 12, `Expected 12 unique burst sigs, got ${burstSigs.size}`);
+  assert(seqAfterBurst - seqBeforeBurst === 12n, `Expected seq delta 12, got ${seqAfterBurst - seqBeforeBurst}`);
+
   latencies.sort((a, b) => a - b);
-  const p50 = latencies[Math.floor(latencies.length / 2)] ?? 0;
   const minMs = latencies[0] ?? 0;
+  const p50 = latencies[Math.floor(latencies.length / 2)] ?? 0;
   const maxMs = latencies[latencies.length - 1] ?? 0;
   console.log(
-    `  Burst complete: min=${minMs.toFixed(1)}ms p50=${p50.toFixed(1)}ms max=${maxMs.toFixed(1)}ms | avg CU=${cus.length ? Math.round(cus.reduce((a, b) => a + b, 0) / cus.length) : "?"}`,
+    `  12/12 unique burst txs verified (seq +12): min=${minMs.toFixed(1)}ms p50=${p50.toFixed(1)}ms max=${maxMs.toFixed(1)}ms | avg CU=${cus.length ? Math.round(cus.reduce((a, b) => a + b, 0) / cus.length) : "?"}`,
   );
 
-  // Leave 2 resting orders (1 bid, 1 ask) to prove orderbook state settles intact back to base!
+  // Leave 2 resting orders to prove orderbook state settles intact back to base
   await sendErTx(
     erConn,
     new Transaction().add(ixPlaceOrder(makerA.publicKey, market, SIDE_ASK, 104n, 25n)),
     [makerA],
+    erBlockhash,
   );
   await sendErTx(
     erConn,
     new Transaction().add(ixPlaceOrder(makerB.publicKey, market, SIDE_BID, 98n, 20n)),
     [makerB],
+    erBlockhash,
   );
 
   const mErFinal = await fetchMarket(erConn, market);
   const balErFinal = sumBalances(mErFinal);
   assert(balErFinal.totalBase === bal0.totalBase && balErFinal.totalQuote === bal0.totalQuote, "ER conservation failed");
   console.log(
-    `  Final ER state: seq=${mErFinal.seq} trades=${mErFinal.totalTrades} baseVol=${mErFinal.totalBaseVol} quoteVol=${mErFinal.totalQuoteVol} restingOrders=${mErFinal.orders.length}`,
+    `  Final ER state: seq=${mErFinal.seq} (start=${seqStart}) trades=${mErFinal.totalTrades} baseVol=${mErFinal.totalBaseVol} quoteVol=${mErFinal.totalQuoteVol} resting=${mErFinal.orders.length}`,
   );
 
-  // 6. Commit checkpoint on ER -> observe base settlement
-  console.log("\n[6/7] Scheduling ScheduleIntentBundle Commit on ER...");
+  // 6. Commit checkpoint on ER -> assert Base commitment signature confirmed on Base!
+  console.log("\n[6/7] Scheduling authority-gated ScheduleIntentBundle Commit on ER...");
   const commitRes = await sendErTx(
     erConn,
     new Transaction().add(ixCommitMarket(authority.publicKey, market)),
     [authority],
   );
   console.log(`  ER Commit sig: ${commitRes.sig} (${commitRes.ms.toFixed(1)} ms)`);
-  try {
-    const baseCommitSig = await GetCommitmentSignature(commitRes.sig, erConn);
-    console.log("  Base Commit sig:", baseCommitSig);
-  } catch (e) {
-    console.log("  (Note: GetCommitmentSignature note:", (e as Error).message, ")");
-  }
+  const baseCommitSig = await GetCommitmentSignature(commitRes.sig, erConn);
+  assert(Boolean(baseCommitSig), "GetCommitmentSignature returned empty signature");
+  const baseCommitConf = await baseConn.confirmTransaction(baseCommitSig, "confirmed");
+  assert(baseCommitConf.value.err === null, `Base commit tx failed: ${JSON.stringify(baseCommitConf.value.err)}`);
+  console.log("  Base Commit confirmed:", baseCommitSig);
 
-  // 7. CommitAndUndelegate on ER -> verify Lean `processUndelegation` callback restores Market PDA on Base!
+  // 7. CommitAndUndelegate on ER -> verify Lean processUndelegation restores Market PDA on Base!
   console.log("\n[7/7] Scheduling CommitAndUndelegate on ER -> settling back to Solana Devnet Base Layer...");
   const undelRes = await sendErTx(
     erConn,
@@ -332,7 +415,7 @@ async function main() {
     "Settled base-layer conservation failed!",
   );
 
-  console.log("\n=== FULL E2E VERIFIED ON SOLANA DEVNET + MAGICBLOCK ER ===");
+  console.log("\n=== FULL HARDENED E2E VERIFIED ON SOLANA DEVNET + MAGICBLOCK ER ===");
   console.log(
     `  Base settled state: owner=LeanCLOB seq=${mBaseSettled.seq} trades=${mBaseSettled.totalTrades} baseVol=${mBaseSettled.totalBaseVol} quoteVol=${mBaseSettled.totalQuoteVol}`,
   );
@@ -341,7 +424,7 @@ async function main() {
   );
   console.log("  Resting orders preserved across undelegation:", mBaseSettled.orders.length);
 
-  // Return leftover SOL from ephemeral authority back to master so devnet wallet stays topped up
+  // Sweep leftover SOL from ephemeral authority back to master
   try {
     const rem = await baseConn.getBalance(authority.publicKey, "confirmed");
     if (rem > 10_000) {

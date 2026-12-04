@@ -60,8 +60,9 @@ abbrev MARKET_SIZE     : UInt64 := 1280
 abbrev MAX_TRADERS     : UInt64 := 8
 abbrev TRADER_BASE     : UInt64 := 128
 abbrev TRADER_STRIDE   : UInt64 := 64
-abbrev MAX_ORDERS      : UInt64 := 16
-abbrev ORDER_BASE      : UInt64 := 640
+abbrev MAX_ORDERS            : UInt64 := 16
+abbrev MAX_ORDERS_PER_TRADER : UInt64 := 6
+abbrev ORDER_BASE            : UInt64 := 640
 abbrev ORDER_STRIDE    : UInt64 := 40
 
 abbrev SIDE_BID        : UInt8  := 0
@@ -216,10 +217,42 @@ decreasing_by
     rw [UInt64.toNat_sub_of_le _ _ hle2, UInt64.toNat_sub_of_le _ _ hle1, hadd]
     omega
 
+/-- Count active resting orders owned by `traderIdx` across slots `idx..15`. -/
+def countTraderOrders (market : AccountView) (traderIdx idx acc : UInt64) : SolanaM UInt64 := do
+  if h : idx >= MAX_ORDERS then
+    return acc
+  else
+    let op := orderPtr market idx
+    let act ← loadU8 op ordOffActive
+    if act == 1 then
+      let oTrader := (← loadU8 op ordOffTraderIdx).toUInt64
+      if oTrader == traderIdx then
+        countTraderOrders market traderIdx (idx + 1) (acc + 1)
+      else
+        countTraderOrders market traderIdx (idx + 1) acc
+    else
+      countTraderOrders market traderIdx (idx + 1) acc
+termination_by (MAX_ORDERS - idx).toNat
+decreasing_by
+  all_goals
+    have hlt : idx.toNat < MAX_ORDERS.toNat := by
+      have h1 : ¬ (MAX_ORDERS ≤ idx) := h
+      have h2 : ¬ (MAX_ORDERS.toNat ≤ idx.toNat) := fun hc => h1 (UInt64.le_iff_toNat_le.mpr hc)
+      omega
+    have h1 : (1 : UInt64).toNat = 1 := rfl
+    have hmax : MAX_ORDERS.toNat = 16 := rfl
+    have hadd : (idx + 1).toNat = idx.toNat + 1 := by
+      rw [UInt64.toNat_add, h1]
+      exact Nat.mod_eq_of_lt (by omega)
+    have hle1 : idx ≤ MAX_ORDERS := UInt64.le_iff_toNat_le.mpr (by omega)
+    have hle2 : idx + 1 ≤ MAX_ORDERS := UInt64.le_iff_toNat_le.mpr (by omega)
+    rw [UInt64.toNat_sub_of_le _ _ hle2, UInt64.toNat_sub_of_le _ _ hle1, hadd]
+    omega
+
 /-- Scan order slots `idx..15` for the highest-priority crossing resting order against
-    `(takerSide, takerIdx, takerPrice)`, enforcing self-trade prevention (`makerIdx != takerIdx`).
-    Returns the best matching slot `0..15`, or `MAX_ORDERS` (16) if no resting order crosses. -/
-def findBestMatchLoop (market : AccountView) (takerSide : UInt8) (takerIdx takerPrice : UInt64)
+    `(takerSide, takerPrice)` across ALL traders (including self-orders so Cancel-Maker STP
+    in `matchLoop` prevents crossed books!). Returns best slot `0..15`, or `MAX_ORDERS` (16). -/
+def findBestMatchLoop (market : AccountView) (takerSide : UInt8) (takerPrice : UInt64)
     (idx bestSlot bestPrice bestId : UInt64) : SolanaM UInt64 := do
   if h : idx >= MAX_ORDERS then
     return bestSlot
@@ -228,21 +261,20 @@ def findBestMatchLoop (market : AccountView) (takerSide : UInt8) (takerIdx taker
     let act ← loadU8 op ordOffActive
     if act == 1 then
       let oSide ← loadU8 op ordOffSide
-      let oTrader := (← loadU8 op ordOffTraderIdx).toUInt64
-      if oSide != takerSide && oTrader != takerIdx then
+      if oSide != takerSide then
         let oPrice ← loadU64 op ordOffPrice
         if canMatch takerSide takerPrice oPrice then
           let oId ← loadU64 op ordOffOrderId
           if bestSlot == MAX_ORDERS || isBetterMatch takerSide oPrice oId bestPrice bestId then
-            findBestMatchLoop market takerSide takerIdx takerPrice (idx + 1) idx oPrice oId
+            findBestMatchLoop market takerSide takerPrice (idx + 1) idx oPrice oId
           else
-            findBestMatchLoop market takerSide takerIdx takerPrice (idx + 1) bestSlot bestPrice bestId
+            findBestMatchLoop market takerSide takerPrice (idx + 1) bestSlot bestPrice bestId
         else
-          findBestMatchLoop market takerSide takerIdx takerPrice (idx + 1) bestSlot bestPrice bestId
+          findBestMatchLoop market takerSide takerPrice (idx + 1) bestSlot bestPrice bestId
       else
-        findBestMatchLoop market takerSide takerIdx takerPrice (idx + 1) bestSlot bestPrice bestId
+        findBestMatchLoop market takerSide takerPrice (idx + 1) bestSlot bestPrice bestId
     else
-      findBestMatchLoop market takerSide takerIdx takerPrice (idx + 1) bestSlot bestPrice bestId
+      findBestMatchLoop market takerSide takerPrice (idx + 1) bestSlot bestPrice bestId
 termination_by (MAX_ORDERS - idx).toNat
 decreasing_by
   all_goals
@@ -318,66 +350,117 @@ decreasing_by
   AccountView.writeDataU64 market offLastQty       fillQty
   AccountView.writeDataU8  market offLastSide      takerSide
 
-/-- Price-time priority matching loop: repeatedly matches against the best crossing resting order
+/-- Unlock a resting order's remaining collateral back to its owner and deactivate the slot. -/
+@[noinline] def cancelMakerSlot (market : AccountView) (slot : UInt64) : SolanaM Unit := do
+  let mp := orderPtr market slot
+  let mSide  ← loadU8  mp ordOffSide
+  let mIdx   := (← loadU8 mp ordOffTraderIdx).toUInt64
+  let mPrice ← loadU64 mp ordOffPrice
+  let mRem   ← loadU64 mp ordOffRemaining
+  let mpTrader := traderPtr market mIdx
+  if mSide == SIDE_BID then
+    let refund ← checkedMul64 mRem mPrice
+    let qLock ← loadU64 mpTrader trOffQuoteLocked
+    let qFree ← loadU64 mpTrader trOffQuoteFree
+    let qLock' ← checkedSub64 qLock refund
+    let qFree' ← checkedAdd64 qFree refund
+    storeU64 mpTrader trOffQuoteLocked qLock'
+    storeU64 mpTrader trOffQuoteFree   qFree'
+  else
+    let bLock ← loadU64 mpTrader trOffBaseLocked
+    let bFree ← loadU64 mpTrader trOffBaseFree
+    let bLock' ← checkedSub64 bLock mRem
+    let bFree' ← checkedAdd64 bFree mRem
+    storeU64 mpTrader trOffBaseLocked bLock'
+    storeU64 mpTrader trOffBaseFree   bFree'
+  storeU8 mp ordOffActive 0
+
+/-- Price-time priority matching loop with Cancel-Maker self-trade prevention:
+    repeatedly matches against the best crossing resting order (or cancels a crossing self-order)
     until `remQty == 0`, no resting order crosses, or `fuel == 0`. Returns unfilled `remQty`. -/
 def matchLoop (market : AccountView) (takerSide : UInt8)
     (takerIdx takerPrice remQty fuel : UInt64) : SolanaM UInt64 := do
   if h : remQty == 0 || fuel == 0 then
     return remQty
   else
-    let bestSlot ← findBestMatchLoop market takerSide takerIdx takerPrice 0 MAX_ORDERS 0 0
+    let bestSlot ← findBestMatchLoop market takerSide takerPrice 0 MAX_ORDERS 0 0
     if bestSlot >= MAX_ORDERS then
       return remQty
     else
       let mp := orderPtr market bestSlot
-      let makerIdx   := (← loadU8 mp ordOffTraderIdx).toUInt64
-      let makerPrice ← loadU64 mp ordOffPrice
-      let makerRem   ← loadU64 mp ordOffRemaining
-      let fillQty    := if remQty <= makerRem then remQty else makerRem
-      settleOneFill market takerSide takerIdx makerIdx takerPrice makerPrice fillQty
-      let makerRem'  := makerRem - fillQty
-      storeU64 mp ordOffRemaining makerRem'
-      if makerRem' == 0 then
-        storeU8 mp ordOffActive 0
-      matchLoop market takerSide takerIdx takerPrice (remQty - fillQty) (fuel - 1)
+      let makerIdx := (← loadU8 mp ordOffTraderIdx).toUInt64
+      if makerIdx == takerIdx then
+        -- Cancel-Maker STP: cancel resting self-order so the book can never cross!
+        cancelMakerSlot market bestSlot
+        matchLoop market takerSide takerIdx takerPrice remQty (fuel - 1)
+      else
+        let makerPrice ← loadU64 mp ordOffPrice
+        let makerRem   ← loadU64 mp ordOffRemaining
+        let fillQty    := if remQty <= makerRem then remQty else makerRem
+        settleOneFill market takerSide takerIdx makerIdx takerPrice makerPrice fillQty
+        let makerRem'  := makerRem - fillQty
+        storeU64 mp ordOffRemaining makerRem'
+        if makerRem' == 0 then
+          storeU8 mp ordOffActive 0
+        matchLoop market takerSide takerIdx takerPrice (remQty - fillQty) (fuel - 1)
 termination_by fuel.toNat
 decreasing_by
-  have hfuel : fuel.toNat ≠ 0 := by
-    intro hz
-    have h0 : fuel = 0 := UInt64.toNat_inj.mp (by rw [hz]; rfl)
-    apply h
-    simp [h0]
-  have h1 : (1 : UInt64).toNat = 1 := rfl
-  change (fuel - 1).toNat < fuel.toNat
-  rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega)), h1]
-  omega
+  all_goals
+    have hfuel : fuel.toNat ≠ 0 := by
+      intro hz
+      have h0 : fuel = 0 := UInt64.toNat_inj.mp (by rw [hz]; rfl)
+      apply h
+      simp [h0]
+    have h1 : (1 : UInt64).toNat = 1 := rfl
+    change (fuel - 1).toNat < fuel.toNat
+    rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega)), h1]
+    omega
 
 /-! ### Instruction Handlers -/
 
-/-- `op = 0`: Initialize `Market` PDA (`["clob", payer, bump]`, 1,280 bytes).
+/-- `op = 0`: Initialize canonical `Market` PDA (`["clob", payer, canonBump]`, 1,280 bytes).
     Accounts (3): `[payer(W,S), market(W), system_program]`
-    Data: `[0, bump:u8]` -/
+    Data: `[0, bump:u8]` (verified strictly against `sol_try_find_program_address`). -/
 @[noinline] def handleInitMarket (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) :
     SolanaM Unit := do
   SolanaM.require (ixLen >= 2) Err.invalidInstructionData
   let payer   := a0
   let market  ← AccountView.nextCursor payer
   let sysProg ← AccountView.nextCursor market
+  AccountView.requireNonDup payer
+  AccountView.requireNonDup market
+  AccountView.requireNonDup sysProg
   SolanaM.require (← AccountView.isSigner payer) Err.missingRequiredSignature
   SolanaM.require (← AccountView.isWritable market) Err.invalidAccountData
   checkSystemProg sysProg
 
-  let bump ← loadU8 ixPtr 1
   let curLen ← AccountView.dataLen market
-  if curLen == 0 then
-    -- Compute exact rent-exempt minimum for 1,280 bytes and create PDA via Transfer + Allocate + Assign
-    -- (immune to pre-funding lamport griefing).
-    let needed ← rentMinimumBalance MARKET_SIZE
-    let curLamp ← AccountView.lamports market
-    if curLamp < needed then
-      systemTransfer sysProg payer market (needed - curLamp)
-    systemAllocateSigned sysProg market MARKET_SIZE TAG_CLOB (AccountView.keyPtr payer) bump
-    systemAssignSigned sysProg market progId TAG_CLOB (AccountView.keyPtr payer) bump
+  SolanaM.require (curLen == 0) Err.accountAlreadyInitialized
+
+  -- Verify `(market.key, bump)` strictly matches the canonical PDA for `["clob", payer]`
+  let bump ← loadU8 ixPtr 1
+  let sbuf ← stackAlloc 72 -- 8B tag+canonBump + 32B outPda + 32B seedsArr(2x16)
+  let outPda   := sbuf + 8
+  let seedsArr := sbuf + 40
+  storeU32 sbuf 0 TAG_CLOB
+  storeU64 seedsArr 0  sbuf
+  storeU64 seedsArr 8  4
+  storeU64 seedsArr 16 (AccountView.keyPtr payer)
+  storeU64 seedsArr 24 32
+  let rcPda ← tryFindProgramAddress seedsArr 2 progId outPda (sbuf + 4)
+  SolanaM.require (rcPda == 0) Err.invalidSeeds
+  let canonBump ← loadU8 sbuf 4
+  SolanaM.require (bump == canonBump) Err.invalidSeeds
+  SolanaM.require (← pubkeyEq outPda (AccountView.keyPtr market)) Err.invalidSeeds
+
+  -- Compute exact rent-exempt minimum for 1,280 bytes and create PDA via Transfer + Allocate + Assign
+  -- (immune to pre-funding lamport griefing).
+  let needed ← rentMinimumBalance MARKET_SIZE
+  let curLamp ← AccountView.lamports market
+  if curLamp < needed then
+    systemTransfer sysProg payer market (needed - curLamp)
+  systemAllocateSigned sysProg market MARKET_SIZE TAG_CLOB (AccountView.keyPtr payer) canonBump
+  systemAssignSigned sysProg market progId TAG_CLOB (AccountView.keyPtr payer) canonBump
 
   SolanaM.require (← pubkeyEq (AccountView.ownerPtr market) progId) Err.illegalOwner
   SolanaM.require ((← AccountView.dataLen market) == MARKET_SIZE) Err.invalidAccountData
@@ -385,21 +468,24 @@ decreasing_by
 
   zeroWords (AccountView.dataPtr market) 0 (MARKET_SIZE >>> 3)
   AccountView.writeDataU8  market offInit 1
-  AccountView.writeDataU8  market offBump bump
+  AccountView.writeDataU8  market offBump canonBump
   pubkeyCopy (AccountView.dataPtr market + offAuthority) (AccountView.keyPtr payer)
   AccountView.writeDataU64 market offNextOrderId 1
   AccountView.writeDataU64 market offSeq 1
 
 /-- `op = 1`: Register a trader (if new) and credit base + quote balances.
-    Gated by `market.authority`.
+    Gated by `market.authority`. Supports `trader_acc == authority` via `resolveDup`.
     Accounts (3): `[authority(S), market(W), trader_acc]`
     Data: `[1, base_amount:u64, quote_amount:u64]` -/
 @[noinline] def handleRegisterDeposit (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) :
     SolanaM Unit := do
   SolanaM.require (ixLen >= 17) Err.invalidInstructionData
-  let auth      := a0
-  let market    ← AccountView.nextCursor auth
-  let traderAcc ← AccountView.nextCursor market
+  let auth         := a0
+  let market       ← AccountView.nextCursor auth
+  let rawTraderAcc ← AccountView.nextCursor market
+  AccountView.requireNonDup auth
+  AccountView.requireNonDup market
+  let traderAcc    ← AccountView.resolveDup rawTraderAcc 0 auth
   SolanaM.require (← AccountView.isSigner auth) Err.missingRequiredSignature
   checkMarket market progId
   SolanaM.require (← pubkeyEq (AccountView.dataPtr market + offAuthority) (AccountView.keyPtr auth))
@@ -429,15 +515,18 @@ decreasing_by
   storeU64 tp trOffBaseFree  newBase
   storeU64 tp trOffQuoteFree newQuote
   let seq ← AccountView.readDataU64 market offSeq
-  AccountView.writeDataU64 market offSeq (seq + 1)
+  let seq' ← checkedAdd64 seq 1
+  AccountView.writeDataU64 market offSeq seq'
 
 /-- `op = 2`: Place a limit order, auto-matching crossing resting orders in price-time priority
-    and resting any remaining quantity on the book (IOC refund if book is full).
+    (with Cancel-Maker STP) and resting any remaining quantity up to per-trader and book caps.
     Accounts (2): `[trader(S), market(W)]`
     Data: `[2, side:u8 (0=bid, 1=ask), price:u64, qty:u64]` -/
 @[noinline] def processPlaceOrder (trader market : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) :
     SolanaM Unit := do
   SolanaM.require (ixLen >= 18) Err.invalidInstructionData
+  AccountView.requireNonDup trader
+  AccountView.requireNonDup market
   SolanaM.require (← AccountView.isSigner trader) Err.missingRequiredSignature
   SolanaM.require (← AccountView.isWritable market) Err.invalidAccountData
   SolanaM.require (← pubkeyEq (AccountView.ownerPtr market) progId) Err.illegalOwner
@@ -473,14 +562,17 @@ decreasing_by
     storeU64 tp trOffBaseFree   bFree'
     storeU64 tp trOffBaseLocked bLock'
 
-  -- Execute crossing matches in strict price-time priority
+  -- Execute crossing matches in strict price-time priority (with Cancel-Maker STP)
   let remQty ← matchLoop market side takerIdx price qty MAX_ORDERS
 
-  -- Rest remaining quantity or unlock back to free (IOC fallback if book is full)
+  -- Rest remaining quantity (subject to book capacity and per-trader active cap);
+  -- reject non-crossing orders if unable to rest, or refund remainder after partial fill.
   if remQty > 0 then
     let freeSlot ← findFreeOrderSlot market 0
-    if freeSlot < MAX_ORDERS then
+    let traderOrders ← countTraderOrders market takerIdx 0 0
+    if freeSlot < MAX_ORDERS && traderOrders < MAX_ORDERS_PER_TRADER then
       let oid ← AccountView.readDataU64 market offNextOrderId
+      let oid' ← checkedAdd64 oid 1
       let op := orderPtr market freeSlot
       storeU8  op ordOffActive    1
       storeU8  op ordOffSide      side
@@ -489,9 +581,11 @@ decreasing_by
       storeU64 op ordOffPrice     price
       storeU64 op ordOffRemaining remQty
       storeU64 op ordOffOrigQty   qty
-      AccountView.writeDataU64 market offNextOrderId (oid + 1)
+      AccountView.writeDataU64 market offNextOrderId oid'
     else
-      -- Book full: unlock remaining collateral back to taker's free balance (strict conservation)
+      -- Reject completely unfilled orders instead of silently dropping them
+      SolanaM.require (remQty < qty) Err.accountDataTooSmall
+      -- Partial fill succeeded; unlock remaining collateral back to taker's free balance
       if side == SIDE_BID then
         let refund ← checkedMul64 remQty price
         let qLock ← loadU64 tp trOffQuoteLocked
@@ -509,7 +603,8 @@ decreasing_by
         storeU64 tp trOffBaseFree   bFree'
 
   let seq ← AccountView.readDataU64 market offSeq
-  AccountView.writeDataU64 market offSeq (seq + 1)
+  let seq' ← checkedAdd64 seq 1
+  AccountView.writeDataU64 market offSeq seq'
 
 /-- `op = 3`: Cancel a resting order owned by `trader` and unlock exact remaining collateral.
     Accounts (2): `[trader(S), market(W)]`
@@ -517,6 +612,8 @@ decreasing_by
 @[noinline] def processCancelOrder (trader market : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) :
     SolanaM Unit := do
   SolanaM.require (ixLen >= 9) Err.invalidInstructionData
+  AccountView.requireNonDup trader
+  AccountView.requireNonDup market
   SolanaM.require (← AccountView.isSigner trader) Err.missingRequiredSignature
   SolanaM.require (← AccountView.isWritable market) Err.invalidAccountData
   SolanaM.require (← pubkeyEq (AccountView.ownerPtr market) progId) Err.illegalOwner
@@ -535,30 +632,10 @@ decreasing_by
   let ownerIdx := (← loadU8 op ordOffTraderIdx).toUInt64
   SolanaM.require (ownerIdx == traderIdx) Err.missingRequiredSignature
 
-  let side ← loadU8  op ordOffSide
-  let price ← loadU64 op ordOffPrice
-  let rem   ← loadU64 op ordOffRemaining
-  let tp := traderPtr market traderIdx
-
-  if side == SIDE_BID then
-    let refund ← checkedMul64 rem price
-    let qLock ← loadU64 tp trOffQuoteLocked
-    let qFree ← loadU64 tp trOffQuoteFree
-    let qLock' ← checkedSub64 qLock refund
-    let qFree' ← checkedAdd64 qFree refund
-    storeU64 tp trOffQuoteLocked qLock'
-    storeU64 tp trOffQuoteFree   qFree'
-  else
-    let bLock ← loadU64 tp trOffBaseLocked
-    let bFree ← loadU64 tp trOffBaseFree
-    let bLock' ← checkedSub64 bLock rem
-    let bFree' ← checkedAdd64 bFree rem
-    storeU64 tp trOffBaseLocked bLock'
-    storeU64 tp trOffBaseFree   bFree'
-
-  storeU8 op ordOffActive 0
+  cancelMakerSlot market slot
   let seq ← AccountView.readDataU64 market offSeq
-  AccountView.writeDataU64 market offSeq (seq + 1)
+  let seq' ← checkedAdd64 seq 1
+  AccountView.writeDataU64 market offSeq seq'
 
 /-- `op = 4`: Delegate `Market` PDA to MagicBlock Ephemeral Rollup (runs on Base Layer).
     Accounts (8): `[payer(W,S), market(W), ownerProg, buffer(W), delRec(W), delMeta(W), sysProg, delProg]`
@@ -574,6 +651,14 @@ decreasing_by
   let delMeta   ← AccountView.nextCursor delRec
   let sysProg   ← AccountView.nextCursor delMeta
   let delProg   ← AccountView.nextCursor sysProg
+  AccountView.requireNonDup payer
+  AccountView.requireNonDup market
+  AccountView.requireNonDup ownerProg
+  AccountView.requireNonDup bufferAcc
+  AccountView.requireNonDup delRec
+  AccountView.requireNonDup delMeta
+  AccountView.requireNonDup sysProg
+  AccountView.requireNonDup delProg
 
   checkMarket market progId
   SolanaM.require (← pubkeyEq (AccountView.dataPtr market + offAuthority) (AccountView.keyPtr payer))
@@ -596,14 +681,29 @@ decreasing_by
     progId TAG_CLOB authCopy bump valPtr
 
 /-- `op = 5`: Commit delegated `Market` state to Solana Base Layer (runs on ER).
+    Gated by `market.authority` to protect the 10-commit session quota and delegation deposit.
     Accounts (4): `[payer(W,S), market(W), magicProg, magicCtx]` -/
+@[noinline] def processCommitMarket (payer market magicProg magicCtx : AccountView) (progId : Ptr) :
+    SolanaM Unit := do
+  AccountView.requireNonDup payer
+  AccountView.requireNonDup market
+  AccountView.requireNonDup magicProg
+  AccountView.requireNonDup magicCtx
+  SolanaM.require (← AccountView.isSigner payer) Err.missingRequiredSignature
+  SolanaM.require (← AccountView.isWritable market) Err.invalidAccountData
+  SolanaM.require (← pubkeyEq (AccountView.ownerPtr market) progId) Err.illegalOwner
+  SolanaM.require ((← AccountView.dataLen market) == MARKET_SIZE) Err.invalidAccountData
+  SolanaM.require ((← AccountView.readDataU8 market offInit) == 1) Err.uninitializedAccount
+  SolanaM.require (← pubkeyEq (AccountView.dataPtr market + offAuthority) (AccountView.keyPtr payer))
+    Err.missingRequiredSignature
+  scheduleIntentSingle payer market magicProg magicCtx false
+
 @[noinline] def handleCommitMarket (a0 : AccountView) (progId : Ptr) : SolanaM Unit := do
   let payer     := a0
   let market    ← AccountView.nextCursor payer
   let magicProg ← AccountView.nextCursor market
   let magicCtx  ← AccountView.nextCursor magicProg
-  checkMarket market progId
-  scheduleIntentSingle payer market magicProg magicCtx false
+  processCommitMarket payer market magicProg magicCtx progId
 
 /-- `op = 6`: Commit and undelegate `Market` back to Solana Base Layer (runs on ER).
     Gated by `market.authority`.
@@ -613,6 +713,10 @@ decreasing_by
   let market    ← AccountView.nextCursor payer
   let magicProg ← AccountView.nextCursor market
   let magicCtx  ← AccountView.nextCursor magicProg
+  AccountView.requireNonDup payer
+  AccountView.requireNonDup market
+  AccountView.requireNonDup magicProg
+  AccountView.requireNonDup magicCtx
   checkMarket market progId
   SolanaM.require (← pubkeyEq (AccountView.dataPtr market + offAuthority) (AccountView.keyPtr payer))
     Err.missingRequiredSignature
